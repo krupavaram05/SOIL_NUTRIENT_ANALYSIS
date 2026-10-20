@@ -25,7 +25,7 @@ import pandas as pd
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from sklearn.ensemble import RandomForestRegressor
+from sklearn.ensemble import RandomForestRegressor, ExtraTreesRegressor
 from sklearn.linear_model import RidgeCV, ElasticNetCV
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.preprocessing import StandardScaler
@@ -225,6 +225,7 @@ class MultiYearSoilPipeline:
             y_fit = np.log1p(y_raw) if use_log else y_raw
 
             models = {
+                'ExtraTrees': ExtraTreesRegressor(n_estimators=350, max_depth=16, min_samples_leaf=2, max_features=0.65, random_state=42, n_jobs=-1),
                 'Random Forest': RandomForestRegressor(n_estimators=300, max_depth=12, random_state=42, n_jobs=-1),
                 'Ridge': RidgeCV(alphas=np.logspace(-3, 3, 20), cv=3),
                 'PLSR': PLSRegression(n_components=min(8, self.X_train.shape[1]))
@@ -286,6 +287,7 @@ class MultiYearSoilPipeline:
             predictions_export[f'{target}_Actual'] = y_test_raw
 
             models = {
+                'ExtraTrees': ExtraTreesRegressor(n_estimators=350, max_depth=16, min_samples_leaf=2, max_features=0.65, random_state=42, n_jobs=-1),
                 'Random Forest': RandomForestRegressor(n_estimators=350, max_depth=12, random_state=42, n_jobs=-1),
                 'Ridge': RidgeCV(alphas=np.logspace(-3, 3, 20), cv=3),
                 'PLSR': PLSRegression(n_components=min(8, self.X_train.shape[1]))

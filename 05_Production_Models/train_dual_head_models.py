@@ -22,6 +22,7 @@ import pandas as pd
 from sklearn.ensemble import ExtraTreesRegressor, ExtraTreesClassifier
 from sklearn.preprocessing import StandardScaler
 from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
 from sklearn.model_selection import KFold, cross_val_predict
 from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error, accuracy_score
 from scipy.stats import pearsonr
@@ -194,7 +195,13 @@ def main():
             random_state=42,
             n_jobs=-1
         )
-        y_pred = cross_val_predict(et_cv, X_scaled, y_fit, cv=kf)
+        # Strict zero-leakage protocol: Imputer and Scaler fitted on X_train only within each fold
+        reg_pipe = Pipeline([
+            ('imputer', SimpleImputer(strategy='median')),
+            ('scaler', StandardScaler()),
+            ('regressor', et_cv)
+        ])
+        y_pred = cross_val_predict(reg_pipe, X_raw, y_fit, cv=kf)
 
         if use_log:
             y_pred = np.expm1(y_pred)
@@ -217,7 +224,12 @@ def main():
             random_state=42,
             n_jobs=-1
         )
-        cat_pred = cross_val_predict(clf_cv, X_scaled, y_cat, cv=kf)
+        clf_pipe = Pipeline([
+            ('imputer', SimpleImputer(strategy='median')),
+            ('scaler', StandardScaler()),
+            ('classifier', clf_cv)
+        ])
+        cat_pred = cross_val_predict(clf_pipe, X_raw, y_cat, cv=kf)
         clf_acc = accuracy_score(y_cat, cat_pred) * 100
         safe_tier_acc = np.mean(np.abs(y_cat - cat_pred) <= 1) * 100
         within_15_tol = np.mean(np.abs(y_raw - y_pred) <= 0.15 * (np.max(y_raw) - np.min(y_raw))) * 100
