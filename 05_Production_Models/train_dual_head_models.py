@@ -55,13 +55,10 @@ CATEGORIZED_FEATURES = {
     ],
     "Spatial Trend Geomorphometry (3)": [
         'Spatial_Lat2', 'Spatial_Lon2', 'Spatial_Lat_Lon'
-    ],
-    "Soil-Terrain Hydrology (2)": [
-        'Clay_x_Elevation', 'Moisture_div_Slope'
     ]
 }
 
-# Flat list of all 47 model features in order
+# Flat list of all 45 model features in order
 ALL_MODEL_FEATURES = []
 for feats in CATEGORIZED_FEATURES.values():
     ALL_MODEL_FEATURES.extend(feats)
@@ -71,7 +68,6 @@ BASE_39_FEATURES = [
     f for f in ALL_MODEL_FEATURES 
     if f not in CATEGORIZED_FEATURES["Physical Domain Interactions (3)"] 
     and f not in CATEGORIZED_FEATURES["Spatial Trend Geomorphometry (3)"]
-    and f not in CATEGORIZED_FEATURES["Soil-Terrain Hydrology (2)"]
 ]
 
 # ICAR Fertility Class Definitions (0: Low, 1: Medium, 2: High)
@@ -121,12 +117,6 @@ def engineer_raw_features(df: pd.DataFrame) -> pd.DataFrame:
         res['Spatial_Lat2'] = lat_c ** 2
         res['Spatial_Lon2'] = lon_c ** 2
         res['Spatial_Lat_Lon'] = lat_c * lon_c
-
-    # Soil-Terrain Hydrology (Sediment redistribution & erosion-deposition dynamics)
-    if 'Clay_x_Elevation' not in res.columns and all(c in res.columns for c in ['Clay_Fraction_g_kg', 'Elevation_m']):
-        res['Clay_x_Elevation'] = res['Clay_Fraction_g_kg'] * res['Elevation_m']
-    if 'Moisture_div_Slope' not in res.columns and all(c in res.columns for c in ['Soil_Moisture_0_7cm', 'Slope_deg']):
-        res['Moisture_div_Slope'] = res['Soil_Moisture_0_7cm'] / (res['Slope_deg'] + 0.1)
 
     return res
 
