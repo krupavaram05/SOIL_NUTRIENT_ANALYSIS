@@ -1,4 +1,4 @@
-Feature Strategy,Input Dimensions,CV R² Score,RMSE,MAE
-1. All Features (Raw SCORPAN),39,0.7005,92.9474,61.1914
-2. PCA Components (95% Variance),15,0.4581,125.0302,92.6763
-3. Optimal Consensus Subset (Top 7),7,0.7387,86.8229,53.0613
+Target,Feature Strategy,Input Dimensions,CV R² Score,RMSE,MAE
+K,1. All Features (45 SCORPAN),45.0,0.6877,94.9126,56.258
+K,"2. PCA Components (95% Var, in-fold)",15.8,0.4432,126.734,84.3474
+K,3. In-Fold Consensus Subset (RF ∩ RFE),9.0,0.7148,90.6961,52.1993

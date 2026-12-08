@@ -5,13 +5,13 @@ FINAL YEAR PROJECT: DIGITAL SOIL NUTRIENT MAPPING USING REMOTE SENSING (MBU)
 MODULE: 2026–2027 UNIFIED FORECASTING & FERTILIZER ADVISORY ENGINE
 ================================================================================
 Features:
-  1. Ingests 2026–2027 environmental covariates (39 features).
+  1. Ingests 2026–2027 environmental inputs: 39 raw input covariates (expanded to 45 SCORPAN features).
   2. Supports Few-Shot Domain Adaptation (--anchors) to eliminate seasonal drift.
-  3. Predicts N, P, K, and OC using production Random Forest models calibrated on 39 features.
+  3. Predicts N, P, K, and OC using 45-feature Dual-Head Extra-Trees models (ExtraTreesRegressor + ExtraTreesClassifier).
   4. Classifies each farm plot into ICAR Soil Health Card fertility ratings (Low / Medium / High).
   5. Computes Crop-Specific Fertilizer Dosage (Urea, DAP, MOP in kg/acre) based on
      ANGRAU (Acharya N.G. Ranga Agricultural University) agronomic guidelines.
-  6. Exports a complete farmer advisory CSV report.
+  6. Exports a complete farmer advisory CSV report and structured metadata sidecar.
 ================================================================================
 """
 
@@ -65,24 +65,44 @@ def get_fertility_class(nutrient: str, value: float) -> str:
 
 def calculate_fertilizer_advisory(n_cat: str, p_cat: str, k_cat: str, crop: str = "Paddy") -> dict:
     """
-    Computes fertilizer dosage (Urea, DAP, MOP in kg/acre) based on ANGRAU guidelines.
-    Baseline recommended dose for Paddy: 120 N : 60 P2O5 : 40 K2O (kg/ha) ~= 50 : 25 : 16 (kg/acre).
-    Adjusts doses: +25% if Low, 100% if Medium, -25% if High.
+    Computes commercial fertilizer dosage (Urea, DAP, MOP in kg/acre) based on ANGRAU guidelines.
+    Adjusts baseline doses using ICAR fertility multipliers:
+      +25% (1.25) if Low, 100% (1.00) if Medium, -25% (0.75) if High.
+
+    Stoichiometric Formulations by Crop:
+      1. Paddy (Coupled Oxide-to-Commercial DAP-First Mass Balance):
+         - Baseline nutrient requirement: 50 N : 25 P2O5 : 16 K2O (kg/acre),
+           equivalent to ~120 : 60 : 40 (kg/ha) scaled by 0.4047 acres/ha.
+         - Step 1 (DAP, 18% N & 46% P2O5): Satisfies P2O5 first:
+           dap_kg = (25 / 0.46) * mult_p ~= 55 * mult_p (kg/acre).
+         - Step 2 (N Credit from DAP): n_from_dap = 0.18 * dap_kg.
+         - Step 3 (Urea, 46% N): Remainder N divided by 0.46:
+           urea_kg = max(0, (50 * mult_n - n_from_dap) / 0.46).
+         - Step 4 (MOP, 60% K2O): mop_kg = (16 * mult_k) / 0.60.
+      2. Groundnut & General/Cotton (Pre-Converted Commercial Fertilizer Baselines in kg/acre):
+         - Constants represent already-converted commercial product bags (kg/acre of DAP, Urea, MOP)
+           published in ANGRAU district advisories (already accounting for DAP N credit):
+           * Groundnut baseline: 45 kg/acre DAP, 15 kg/acre Urea, 25 kg/acre MOP.
+           * General/Cotton baseline: 50 kg/acre DAP, 45 kg/acre Urea, 20 kg/acre MOP.
+         - Scaled directly by statutory tier multipliers (mult_p, mult_n, mult_k).
     """
     mult_n = 1.25 if n_cat == 'Low' else (1.0 if n_cat == 'Medium' else 0.75)
     mult_p = 1.25 if p_cat == 'Low' else (1.0 if p_cat == 'Medium' else 0.75)
     mult_k = 1.25 if k_cat == 'Low' else (1.0 if k_cat == 'Medium' else 0.75)
 
     if crop.lower() == "paddy":
+        # Coupled DAP-first stoichiometric mass balance from (50 N : 25 P2O5 : 16 K2O kg/acre)
         dap_kg = round(55 * mult_p, 1)
         n_from_dap = dap_kg * 0.18
         urea_kg = round(max(0, (50 * mult_n - n_from_dap) / 0.46), 1)
         mop_kg = round((16 * mult_k) / 0.60, 1)
     elif crop.lower() == "groundnut":
+        # Pre-converted ANGRAU commercial fertilizer baselines (kg/acre of DAP, Urea, MOP)
         dap_kg = round(45 * mult_p, 1)
         urea_kg = round(15 * mult_n, 1)
         mop_kg = round(25 * mult_k, 1)
-    else: # General crop recommendation
+    else:
+        # Pre-converted General/Cotton commercial fertilizer baselines (kg/acre of DAP, Urea, MOP)
         dap_kg = round(50 * mult_p, 1)
         urea_kg = round(45 * mult_n, 1)
         mop_kg = round(20 * mult_k, 1)
@@ -133,9 +153,10 @@ def run_forecasting_pipeline(input_csv: str, output_csv: str = None, anchor_csv:
     print("MBU DIGITAL SOIL MAPPING: 2026–2027 FORECASTING & ADVISORY ENGINE")
     print("=" * 80)
     print(f"[*] Configuration Metadata:")
-    print(f"    - SCORPAN_Feature_Count : {META.get('SCORPAN_Feature_Count', len(FEATURE_NAMES))}")
+    print(f"    - Raw_Input_Covariates  : {META.get('base_features', 39)} -> Engineered SCORPAN Features: {META.get('SCORPAN_Feature_Count', len(FEATURE_NAMES))}")
     print(f"    - Effective_Resolution  : {META.get('Effective_Resolution', '10m')}")
-    print(f"    - Regressors            : {META.get('regressor_architecture', 'Hybrid_VotingRegressor_70ET_30GBDT')}")
+    print(f"    - Regressors            : {META.get('regressor_architecture', 'Dual-Head ExtraTreesRegressor')}")
+    print(f"    - Classifiers           : {META.get('classifier_architecture', 'Dual-Head ExtraTreesClassifier')}")
     print(f"    - Advisory_Engine       : {META.get('advisory_engine', 'ANGRAU_STCR_v2026')}")
     print("=" * 80)
 
@@ -145,7 +166,7 @@ def run_forecasting_pipeline(input_csv: str, output_csv: str = None, anchor_csv:
 
     missing = [f for f in FEATURE_NAMES if f not in df_features.columns]
     if missing:
-        raise ValueError(f"Missing required 45-feature covariates in input: {missing}")
+        raise ValueError(f"Missing required 45 SCORPAN covariates (expanded from 39 raw inputs): {missing}")
 
     assert len(FEATURE_NAMES) == 45, f"Expected 45 SCORPAN features, found {len(FEATURE_NAMES)}"
 
@@ -153,7 +174,7 @@ def run_forecasting_pipeline(input_csv: str, output_csv: str = None, anchor_csv:
     X_imp = IMPUTER.transform(X)
     X_scaled = SCALER.transform(X_imp)
 
-    print("[*] Running inference using 39-feature Random Forest models...")
+    print("[*] Running inference using 45-feature Dual-Head Extra-Trees models (from 39 raw input covariates)...")
     predictions = {}
     for t in TARGETS:
         pred = MODELS[t].predict(X_scaled)
@@ -217,11 +238,24 @@ def run_forecasting_pipeline(input_csv: str, output_csv: str = None, anchor_csv:
     results_df.to_csv(output_csv, index=False)
     
     # Standardised Output Metadata Sidecar
+    stoich_mode = (
+        "coupled_dap_first_mass_balance_from_N_P2O5_K2O_kg_acre"
+        if crop.lower() == "paddy"
+        else "pre_converted_commercial_product_baseline_kg_acre"
+    )
     meta_export = {
-        "SCORPAN_Feature_Count": 47,
+        "Raw_Input_Covariate_Count": int(META.get("base_features", 39)),
+        "SCORPAN_Feature_Count": len(FEATURE_NAMES),
         "Effective_Resolution": "10m",
-        "Regressors": "Hybrid_VotingRegressor_70ET_30GBDT",
+        "Regressors": META.get("regressor_architecture", "Dual-Head ExtraTreesRegressor (n_estimators=400, max_depth=16, min_samples_leaf=2, max_features=0.65)"),
+        "Classifiers": META.get("classifier_architecture", "Dual-Head ExtraTreesClassifier (n_estimators=350, max_depth=14, min_samples_leaf=2, max_features=0.65, class_weight='balanced')"),
         "Advisory_Engine": "ANGRAU_STCR_v2026",
+        "Advisory_Stoichiometry_Mode": stoich_mode,
+        "Advisory_Stoichiometry_Detail": {
+            "Paddy": "DAP-first mass balance from 50 N : 25 P2O5 : 16 K2O (kg/acre); N_DAP = 0.18*DAP deducted before Urea (/0.46); MOP (/0.60)",
+            "Groundnut": "Pre-converted commercial product baseline: 45 DAP, 15 Urea, 25 MOP (kg/acre) * ICAR tier multiplier",
+            "General/Cotton": "Pre-converted commercial product baseline: 50 DAP, 45 Urea, 20 MOP (kg/acre) * ICAR tier multiplier"
+        },
         "Target_Crop": crop,
         "Input_Source": str(input_csv),
         "Output_CSV": str(output_csv),
@@ -242,7 +276,7 @@ def run_forecasting_pipeline(input_csv: str, output_csv: str = None, anchor_csv:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="2026-2027 Digital Soil Nutrient Forecasting & Fertilizer Advisory.")
     parser.add_argument("--input", "-i", type=str, default=str(MODEL_DIR / "sample_input_template.csv"),
-                        help="Input CSV containing the 39 SCORPAN features.")
+                        help="Input CSV containing the 39 raw input covariates (expanded to 45 SCORPAN features).")
     parser.add_argument("--output", "-o", type=str, default=None,
                         help="Output path for forecast CSV.")
     parser.add_argument("--anchors", "-a", type=str, default=None,

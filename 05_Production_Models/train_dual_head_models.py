@@ -23,7 +23,7 @@ from sklearn.ensemble import ExtraTreesRegressor, ExtraTreesClassifier
 from sklearn.preprocessing import StandardScaler
 from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
-from sklearn.model_selection import KFold, cross_val_predict
+from sklearn.model_selection import KFold, cross_val_predict, GridSearchCV
 from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error, accuracy_score
 from scipy.stats import pearsonr
 
@@ -32,6 +32,28 @@ if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
     except Exception:
         pass
+
+# ==============================================================================
+# UNIFIED CANONICAL HYPERPARAMETERS (Shared identically across CV, Spatial CV & Production)
+# ==============================================================================
+UNIFIED_ET_REG_PARAMS = {
+    'n_estimators': 400,
+    'max_depth': 16,
+    'min_samples_leaf': 2,
+    'max_features': 0.65,
+    'random_state': 42,
+    'n_jobs': -1,
+}
+
+UNIFIED_ET_CLF_PARAMS = {
+    'n_estimators': 350,
+    'max_depth': 14,
+    'min_samples_leaf': 2,
+    'max_features': 0.65,
+    'class_weight': 'balanced',
+    'random_state': 42,
+    'n_jobs': -1,
+}
 
 
 CATEGORIZED_FEATURES = {
@@ -163,28 +185,77 @@ def main():
     print(f"[+] Saved imputer: {model_dir / 'imputer.joblib'}")
     print(f"[+] Saved scaler : {model_dir / 'scaler.joblib'}")
 
-    # 3. 5-Fold Cross-Validation on Both Heads
+    # 3. 5-Fold Cross-Validation on Both Heads (with In-Fold Hyperparameter Grid Search Logging)
     print("\n" + "=" * 80)
-    print("EVALUATING 5-FOLD CROSS-VALIDATION (REGRESSION & ICAR CLASSIFICATION)")
+    print("EVALUATING 5-FOLD CROSS-VALIDATION (UNIFIED DUAL-HEAD EXTRA-TREES + IN-FOLD GRID LOG)")
     print("=" * 80)
 
     kf = KFold(n_splits=5, shuffle=True, random_state=42)
     cv_records = []
+    master_records = []
+    pedometric_cv_records = []
+    grid_log_records = []
+
+    val_results_dir = base_dir / "04_Model_Validation" / "results"
+    pedo_csv_dir = base_dir / "04_Model_Validation" / "pedometric_evaluation" / "results" / "csv"
+    val_results_dir.mkdir(parents=True, exist_ok=True)
+    pedo_csv_dir.mkdir(parents=True, exist_ok=True)
+
+    reg_param_grid = {
+        'regressor__n_estimators': [300, 400],
+        'regressor__max_depth': [12, 16],
+        'regressor__max_features': [0.65, 'sqrt'],
+    }
+    clf_param_grid = {
+        'classifier__n_estimators': [250, 350],
+        'classifier__max_depth': [12, 14],
+        'classifier__class_weight': ['balanced'],
+    }
 
     for t in targets:
         y_raw = y[t].values
         use_log = t in ['P', 'K']
         y_fit = np.log1p(y_raw) if use_log else y_raw
+        y_cat = get_icar_class(t, y_raw)
 
-        # Head 1: Continuous Regressor
-        et_cv = ExtraTreesRegressor(
-            n_estimators=400,
-            max_depth=16,
-            min_samples_leaf=2,
-            max_features=0.65,
-            random_state=42,
-            n_jobs=-1
-        )
+        # In-fold nested GridSearchCV logging (strictly on outer training folds)
+        for fold_idx, (tr_idx, val_idx) in enumerate(kf.split(X_raw), start=1):
+            X_tr_fold = X_raw.iloc[tr_idx]
+            y_tr_fit = y_fit[tr_idx]
+            y_tr_cat = y_cat[tr_idx]
+
+            gs_reg_pipe = Pipeline([
+                ('imputer', SimpleImputer(strategy='median')),
+                ('scaler', StandardScaler()),
+                ('regressor', ExtraTreesRegressor(min_samples_leaf=2, random_state=42, n_jobs=1)),
+            ])
+            gs_reg = GridSearchCV(gs_reg_pipe, reg_param_grid, cv=3, scoring='r2', n_jobs=-1)
+            gs_reg.fit(X_tr_fold, y_tr_fit)
+            grid_log_records.append({
+                'Target': t,
+                'Head': 'Regressor (Head A)',
+                'Outer_Fold': fold_idx,
+                'Best_Params': str(gs_reg.best_params_),
+                'Inner_3Fold_Score': round(float(gs_reg.best_score_), 4),
+            })
+
+            gs_clf_pipe = Pipeline([
+                ('imputer', SimpleImputer(strategy='median')),
+                ('scaler', StandardScaler()),
+                ('classifier', ExtraTreesClassifier(min_samples_leaf=2, max_features=0.65, random_state=42, n_jobs=1)),
+            ])
+            gs_clf = GridSearchCV(gs_clf_pipe, clf_param_grid, cv=3, scoring='accuracy', n_jobs=-1)
+            gs_clf.fit(X_tr_fold, y_tr_cat)
+            grid_log_records.append({
+                'Target': t,
+                'Head': 'Classifier (Head B)',
+                'Outer_Fold': fold_idx,
+                'Best_Params': str(gs_clf.best_params_),
+                'Inner_3Fold_Score': round(float(gs_clf.best_score_), 4),
+            })
+
+        # Head 1: Continuous Regressor with unified production hyperparameters
+        et_cv = ExtraTreesRegressor(**UNIFIED_ET_REG_PARAMS)
         # Strict zero-leakage protocol: Imputer and Scaler fitted on X_train only within each fold
         reg_pipe = Pipeline([
             ('imputer', SimpleImputer(strategy='median')),
@@ -198,35 +269,42 @@ def main():
             y_pred = np.clip(y_pred, 0, None)
 
         r2 = r2_score(y_raw, y_pred)
-        rmse = np.sqrt(mean_squared_error(y_raw, y_pred))
-        mae = mean_absolute_error(y_raw, y_pred)
-        rpd = np.std(y_raw) / (rmse + 1e-6)
+        rmse = float(np.sqrt(mean_squared_error(y_raw, y_pred)))
+        mae = float(mean_absolute_error(y_raw, y_pred))
+        rpd = float(np.std(y_raw, ddof=1) / (rmse + 1e-6))
+        q75, q25 = np.percentile(y_raw, [75, 25])
+        rpiq = float((q75 - q25) / (rmse + 1e-6))
         r_val, _ = pearsonr(y_raw, y_pred)
-        nrmse_acc = (1 - (rmse / (np.max(y_raw) - np.min(y_raw)))) * 100
+        nrmse_range = float((rmse / (np.max(y_raw) - np.min(y_raw))) * 100)
+        nrmse_mean = float((rmse / np.mean(y_raw)) * 100)
+        nrmse_acc = 100.0 - nrmse_range
+        rmsle = float(np.sqrt(np.mean((np.log1p(np.clip(y_pred, 0, None)) - np.log1p(np.clip(y_raw, 0, None))) ** 2)))
+        n_samp = len(y_raw)
+        p_feat = len(ALL_MODEL_FEATURES)
+        adj_r2 = float(1.0 - ((1.0 - r2) * (n_samp - 1) / (n_samp - p_feat - 1)))
+        bias_mbe = float(np.mean(y_pred - y_raw))
+        cov = np.cov(y_raw, y_pred)[0, 1]
+        ccc = float((2.0 * cov) / (np.var(y_raw, ddof=1) + np.var(y_pred, ddof=1) + (np.mean(y_raw) - np.mean(y_pred)) ** 2))
+        mape = float(np.mean(np.abs((y_raw - y_pred) / np.maximum(np.abs(y_raw), 1e-6))) * 100.0)
+        alpha_kge = np.std(y_pred) / (np.std(y_raw) + 1e-9)
+        beta_kge = np.mean(y_pred) / (np.mean(y_raw) + 1e-9)
+        kge = float(1.0 - np.sqrt((r_val - 1.0) ** 2 + (alpha_kge - 1.0) ** 2 + (beta_kge - 1.0) ** 2))
 
-        # Head 2: Dedicated ICAR Fertility Classifier
-        y_cat = get_icar_class(t, y_raw)
-        clf_cv = ExtraTreesClassifier(
-            n_estimators=350,
-            max_depth=14,
-            min_samples_leaf=2,
-            max_features=0.65,
-            random_state=42,
-            n_jobs=-1
-        )
+        # Head 2: Dedicated ICAR Fertility Classifier with unified balanced hyperparameters
+        clf_cv = ExtraTreesClassifier(**UNIFIED_ET_CLF_PARAMS)
         clf_pipe = Pipeline([
             ('imputer', SimpleImputer(strategy='median')),
             ('scaler', StandardScaler()),
             ('classifier', clf_cv)
         ])
         cat_pred = cross_val_predict(clf_pipe, X_raw, y_cat, cv=kf)
-        clf_acc = accuracy_score(y_cat, cat_pred) * 100
-        safe_tier_acc = np.mean(np.abs(y_cat - cat_pred) <= 1) * 100
-        within_15_tol = np.mean(np.abs(y_raw - y_pred) <= 0.15 * (np.max(y_raw) - np.min(y_raw))) * 100
+        clf_acc = float(accuracy_score(y_cat, cat_pred) * 100)
+        safe_tier_acc = float(np.mean(np.abs(y_cat - cat_pred) <= 1) * 100)
+        within_15_tol = float(np.mean(np.abs(y_raw - y_pred) <= 0.15 * (np.max(y_raw) - np.min(y_raw))) * 100)
 
         cv_records.append({
             'Target': t,
-            'Features_Count': len(ALL_MODEL_FEATURES),
+            'Features_Count': p_feat,
             'CV_R2_Score': round(r2, 4),
             'Pearson_r': round(r_val, 4),
             'Normalized_Accuracy_%': round(nrmse_acc, 2),
@@ -238,16 +316,79 @@ def main():
             'RPD': round(rpd, 3)
         })
 
+        full_name_map = {'N': 'Nitrogen', 'P': 'Phosphorus', 'K': 'Potassium', 'OC': 'Organic Carbon'}
+        unit_str = '%' if t == 'OC' else 'kg/ha'
+        master_records.append({
+            'Target': t,
+            'Nutrient_Name': full_name_map[t],
+            'Unit': unit_str,
+            'Model': 'ExtraTrees (Dual-Head Production)',
+            'Sample_Count': n_samp,
+            'Feature_Count': p_feat,
+            'R2_Variance_Explained': round(r2, 4),
+            'Pearson_r': round(r_val, 4),
+            'Normalized_Accuracy_%': round(nrmse_acc, 2),
+            'ICAR_Class_Accuracy_%': round(clf_acc, 2),
+            'Safe_Tier_Agreement_%': round(safe_tier_acc, 2),
+            'Agronomic_Tolerance_%': round(within_15_tol, 2),
+            'RPIQ': round(rpiq, 3),
+            'RPD': round(rpd, 3),
+            'Lins_CCC': round(ccc, 4),
+            'RMSE': round(rmse, 3),
+            'MAE': round(mae, 3),
+            'Bias_MBE': round(bias_mbe, 3)
+        })
+
+        pedometric_cv_records.append({
+            'R2': round(r2, 4),
+            'RMSE': round(rmse, 3),
+            'MAE': round(mae, 3),
+            'RPIQ': round(rpiq, 3),
+            'RPD': round(rpd, 3),
+            'CCC': round(ccc, 4),
+            'Bias_MBE': round(bias_mbe, 3),
+            'NRMSE_Range_%': round(nrmse_range, 2),
+            'NRMSE_Mean_%': round(nrmse_mean, 2),
+            'RMSLE': round(rmsle, 4),
+            'Adjusted_R2': round(adj_r2, 4),
+            'MAPE_%': round(mape, 2),
+            'NSE': round(r2, 4),
+            'KGE': round(kge, 4),
+            'Evaluation_Scope': f'Production 5-Fold CV ({p_feat} Features, {n_samp} pts)',
+            'Model': 'ExtraTreesRegressor (Production)',
+            'Target': t,
+            'Unit': unit_str,
+            'Sample_Count': n_samp,
+            'Feature_Count': p_feat
+        })
+
         print(f" [+] {t:<3} -> R2 = {r2:6.4f} | r = {r_val:6.4f} | 1-NRMSE = {nrmse_acc:5.2f}% | ICAR Class Acc = {clf_acc:5.2f}% | Safe Tier = {safe_tier_acc:5.2f}%")
 
     cv_df = pd.DataFrame(cv_records)
     cv_csv = model_dir / "cross_validation_metrics_39_features.csv"
+    cv_csv_45 = model_dir / "cross_validation_metrics_45_features.csv"
     cv_df.to_csv(cv_csv, index=False)
-    print(f"\n[+] Saved Comprehensive CV Metrics: {cv_csv}")
+    cv_df.to_csv(cv_csv_45, index=False)
 
-    # 4. Train and Serialize Final Production Models (Dual Heads)
+    master_df = pd.DataFrame(master_records)
+    master_df.to_csv(model_dir / "production_master_metrics_summary.csv", index=False)
+    master_df.to_csv(val_results_dir / "production_master_metrics_summary.csv", index=False)
+    master_df.to_csv(pedo_csv_dir / "production_master_metrics_summary.csv", index=False)
+
+    pedo_cv_df = pd.DataFrame(pedometric_cv_records)
+    pedo_cv_df.to_csv(val_results_dir / "pedometric_metrics_production_cv.csv", index=False)
+    pedo_cv_df.to_csv(pedo_csv_dir / "pedometric_metrics_production_cv.csv", index=False)
+
+    grid_log_df = pd.DataFrame(grid_log_records)
+    grid_log_df.to_csv(model_dir / "hyperparameter_grid_search_log.csv", index=False)
+    grid_log_df.to_csv(val_results_dir / "hyperparameter_grid_search_log.csv", index=False)
+
+    print(f"\n[+] Saved Comprehensive CV Metrics: {cv_csv_45} (and {cv_csv.name})")
+    print(f"[+] Saved Master & Pedometric Summaries + In-Fold Grid Search Log")
+
+    # 4. Train and Serialize Final Production Models (Dual Heads - IDENTICAL Unified Hyperparameters)
     print("\n" + "=" * 80)
-    print("TRAINING FINAL PRODUCTION DUAL-HEAD MODELS ON FULL DATASET")
+    print("TRAINING FINAL PRODUCTION DUAL-HEAD MODELS ON FULL DATASET (UNIFIED PARAMS)")
     print("=" * 80)
 
     for t in targets:
@@ -255,27 +396,13 @@ def main():
         use_log = t in ['P', 'K']
         y_fit = np.log1p(y_raw) if use_log else y_raw
 
-        # Train Regressor
-        et_reg = ExtraTreesRegressor(
-            n_estimators=450,
-            max_depth=16,
-            min_samples_leaf=2,
-            max_features=0.65,
-            random_state=42,
-            n_jobs=-1
-        )
+        # Train Regressor using exact same hyperparameters as CV
+        et_reg = ExtraTreesRegressor(**UNIFIED_ET_REG_PARAMS)
         et_reg.fit(X_scaled, y_fit)
 
-        # Train Classifier
+        # Train Classifier using exact same balanced hyperparameters as CV
         y_cat = get_icar_class(t, y_raw)
-        et_clf = ExtraTreesClassifier(
-            n_estimators=400,
-            max_depth=14,
-            min_samples_leaf=2,
-            max_features=0.65,
-            random_state=42,
-            n_jobs=-1
-        )
+        et_clf = ExtraTreesClassifier(**UNIFIED_ET_CLF_PARAMS)
         et_clf.fit(X_scaled, y_cat)
 
         # Export models
@@ -298,8 +425,12 @@ def main():
         "base_features": len(BASE_39_FEATURES),
         "SCORPAN_Feature_Count": len(ALL_MODEL_FEATURES),
         "Effective_Resolution": "10m",
-        "regressor_architecture": "Hybrid_VotingRegressor_70ET_30GBDT (70% ExtraTreesRegressor + 30% GradientBoostingRegressor)",
-        "classifier_architecture": "ExtraTreesClassifier (n_estimators=400, max_depth=14, min_samples_leaf=2, max_features=0.65)",
+        "regressor_architecture": "Dual-Head ExtraTreesRegressor (n_estimators=400, max_depth=16, min_samples_leaf=2, max_features=0.65)",
+        "classifier_architecture": "Dual-Head ExtraTreesClassifier (n_estimators=350, max_depth=14, min_samples_leaf=2, max_features=0.65, class_weight='balanced')",
+        "unified_hyperparameters": {
+            "ExtraTreesRegressor": {k: v for k, v in UNIFIED_ET_REG_PARAMS.items() if k != 'n_jobs'},
+            "ExtraTreesClassifier": {k: v for k, v in UNIFIED_ET_CLF_PARAMS.items() if k != 'n_jobs'},
+        },
         "advisory_engine": "ANGRAU_STCR_v2026",
         "feature_categories": CATEGORIZED_FEATURES,
         "feature_names_in_order": ALL_MODEL_FEATURES,

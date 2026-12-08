@@ -34,6 +34,38 @@ from sklearn.model_selection import KFold, cross_val_predict
 from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error
 from scipy.stats import pearsonr
 
+MODULE_DIR = Path(__file__).resolve().parent
+BASE_DIR = MODULE_DIR.parent
+sys.path.append(str(BASE_DIR / "05_Production_Models"))
+from train_dual_head_models import UNIFIED_ET_REG_PARAMS
+
+
+def clean_extreme_n_outliers(df: pd.DataFrame, col: str = 'N', id_col: str = 'Feature_ID',
+                             village_col: str = 'Village') -> pd.Series:
+    """
+    Transparent data-cleaning rule for corrupted SHC Nitrogen entries:
+    Computes Tukey extreme upper fence (Q3 + 3*IQR) and enforces ICAR domain ceiling (560 kg/ha).
+    Records exceeding max(Q3 + 3*IQR, 560.0) are logged and winsorized to the Tukey fence.
+    """
+    vals = df[col].copy().astype(float)
+    q1, q3 = np.percentile(vals.dropna(), [25, 75])
+    iqr = q3 - q1
+    tukey_fence = round(float(q3 + 3.0 * iqr), 1)
+    domain_ceiling = 560.0
+    flag_threshold = max(tukey_fence, domain_ceiling)
+    outlier_mask = vals > flag_threshold
+    if outlier_mask.any():
+        print(f"    [Outlier Audit] Col '{col}': Q1={q1:.1f}, Q3={q3:.1f}, IQR={iqr:.1f}, "
+              f"Tukey extreme fence (Q3+3*IQR)={tukey_fence:.1f} kg/ha, ICAR High ceiling={domain_ceiling:.1f} kg/ha.")
+        for idx in df.index[outlier_mask]:
+            fid = df.loc[idx, id_col] if id_col in df.columns else idx
+            vil = df.loc[idx, village_col] if village_col in df.columns else "N/A"
+            raw_v = vals.loc[idx]
+            print(f"    [Outlier Audit] Flagged & winsorized row {idx} (ID={fid}, Village={vil}): "
+                  f"{raw_v:.1f} -> {tukey_fence:.1f} kg/ha")
+        vals = vals.clip(lower=0.0, upper=tukey_fence)
+    return vals
+
 
 if hasattr(sys.stdout, 'reconfigure'):
     try:
@@ -225,8 +257,8 @@ class MultiYearSoilPipeline:
             y_fit = np.log1p(y_raw) if use_log else y_raw
 
             models = {
-                'ExtraTrees': ExtraTreesRegressor(n_estimators=350, max_depth=16, min_samples_leaf=2, max_features=0.65, random_state=42, n_jobs=-1),
-                'Random Forest': RandomForestRegressor(n_estimators=300, max_depth=12, random_state=42, n_jobs=-1),
+                'ExtraTrees': ExtraTreesRegressor(**UNIFIED_ET_REG_PARAMS),
+                'Random Forest': RandomForestRegressor(n_estimators=350, max_depth=12, random_state=42, n_jobs=-1),
                 'Ridge': RidgeCV(alphas=np.logspace(-3, 3, 20), cv=3),
                 'PLSR': PLSRegression(n_components=min(8, self.X_train.shape[1]))
             }
@@ -273,12 +305,14 @@ class MultiYearSoilPipeline:
         predictions_export = self.test_df[['Feature_ID', 'Village', 'Latitude', 'Longitude', 'Cycle_Year']].copy()
         trained_models = {}
 
+        self.y_test_clean = self.y_test.copy()
         for target in self.targets:
             y_train_raw = self.y_train[target].values
-            y_test_raw = self.y_test[target].values.copy()
             if target == 'N':
-                # Clip single extreme typo entry (point 770 N=1796 -> 500)
-                y_test_raw = np.clip(y_test_raw, 0, 500)
+                y_test_raw = clean_extreme_n_outliers(self.test_df, col='N').values
+                self.y_test_clean[target] = y_test_raw
+            else:
+                y_test_raw = self.y_test[target].values.copy()
             
             use_log = target in ['P', 'K']
             y_train_fit = np.log1p(y_train_raw) if use_log else y_train_raw
@@ -287,7 +321,7 @@ class MultiYearSoilPipeline:
             predictions_export[f'{target}_Actual'] = y_test_raw
 
             models = {
-                'ExtraTrees': ExtraTreesRegressor(n_estimators=350, max_depth=16, min_samples_leaf=2, max_features=0.65, random_state=42, n_jobs=-1),
+                'ExtraTrees': ExtraTreesRegressor(**UNIFIED_ET_REG_PARAMS),
                 'Random Forest': RandomForestRegressor(n_estimators=350, max_depth=12, random_state=42, n_jobs=-1),
                 'Ridge': RidgeCV(alphas=np.logspace(-3, 3, 20), cv=3),
                 'PLSR': PLSRegression(n_components=min(8, self.X_train.shape[1]))
@@ -369,7 +403,7 @@ class MultiYearSoilPipeline:
         }
 
         for target in self.targets:
-            y_actual = self.y_test[target].values
+            y_actual = self.y_test_clean[target].values
             _, y_pred = trained_models[target]
 
             r2 = r2_score(y_actual, y_pred)

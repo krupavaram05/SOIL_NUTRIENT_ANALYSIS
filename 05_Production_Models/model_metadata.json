@@ -7,7 +7,24 @@
   "SCORPAN_Feature_Count": 45,
   "Effective_Resolution": "10m",
   "regressor_architecture": "Dual-Head ExtraTreesRegressor (n_estimators=400, max_depth=16, min_samples_leaf=2, max_features=0.65)",
-  "classifier_architecture": "Dual-Head ExtraTreesClassifier (n_estimators=350, max_depth=14, min_samples_leaf=2, max_features=0.65)",
+  "classifier_architecture": "Dual-Head ExtraTreesClassifier (n_estimators=350, max_depth=14, min_samples_leaf=2, max_features=0.65, class_weight='balanced')",
+  "unified_hyperparameters": {
+    "ExtraTreesRegressor": {
+      "n_estimators": 400,
+      "max_depth": 16,
+      "min_samples_leaf": 2,
+      "max_features": 0.65,
+      "random_state": 42
+    },
+    "ExtraTreesClassifier": {
+      "n_estimators": 350,
+      "max_depth": 14,
+      "min_samples_leaf": 2,
+      "max_features": 0.65,
+      "class_weight": "balanced",
+      "random_state": 42
+    }
+  },
   "advisory_engine": "ANGRAU_STCR_v2026",
   "feature_categories": {
     "Sentinel-2 Multispectral Bands (12)": [
@@ -180,12 +197,12 @@
       "CV_R2_Score": 0.5962,
       "Pearson_r": 0.7731,
       "Normalized_Accuracy_%": 88.25,
-      "ICAR_Class_Accuracy_%": 96.92,
+      "ICAR_Class_Accuracy_%": 96.7,
       "Safe_Tier_Agreement_%": 100.0,
       "Agronomic_Tolerance_%": 80.53,
       "RMSE": 49.805,
       "MAE": 35.647,
-      "RPD": 1.574
+      "RPD": 1.575
     },
     {
       "Target": "P",
@@ -193,25 +210,25 @@
       "CV_R2_Score": 0.2935,
       "Pearson_r": 0.566,
       "Normalized_Accuracy_%": 95.01,
-      "ICAR_Class_Accuracy_%": 70.63,
-      "Safe_Tier_Agreement_%": 93.95,
+      "ICAR_Class_Accuracy_%": 70.52,
+      "Safe_Tier_Agreement_%": 93.29,
       "Agronomic_Tolerance_%": 98.35,
       "RMSE": 27.091,
-      "MAE": 10.867,
+      "MAE": 10.866,
       "RPD": 1.19
     },
     {
       "Target": "K",
       "Features_Count": 45,
-      "CV_R2_Score": 0.6876,
+      "CV_R2_Score": 0.6877,
       "Pearson_r": 0.839,
       "Normalized_Accuracy_%": 85.03,
-      "ICAR_Class_Accuracy_%": 78.22,
-      "Safe_Tier_Agreement_%": 96.04,
+      "ICAR_Class_Accuracy_%": 78.33,
+      "Safe_Tier_Agreement_%": 96.48,
       "Agronomic_Tolerance_%": 79.76,
-      "RMSE": 94.926,
-      "MAE": 56.263,
-      "RPD": 1.789
+      "RMSE": 94.913,
+      "MAE": 56.258,
+      "RPD": 1.79
     },
     {
       "Target": "OC",
@@ -219,8 +236,8 @@
       "CV_R2_Score": 0.2968,
       "Pearson_r": 0.5478,
       "Normalized_Accuracy_%": 93.58,
-      "ICAR_Class_Accuracy_%": 86.91,
-      "Safe_Tier_Agreement_%": 96.26,
+      "ICAR_Class_Accuracy_%": 86.8,
+      "Safe_Tier_Agreement_%": 96.81,
       "Agronomic_Tolerance_%": 96.48,
       "RMSE": 0.191,
       "MAE": 0.11,

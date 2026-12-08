@@ -1,6 +1,7 @@
-Stage,Num_Features,R2_Score,RMSE,MAE
-1. Spectral Bands,12,-0.017,32.5045,18.2075
-2. + Spectral Indices,20,0.0439,31.5152,17.4405
-3. + Topography,27,0.0977,30.6158,16.5616
-4. + Climate,34,0.1866,29.0691,14.8449
-5. Full SCORPAN (All),39,0.226,28.3555,13.3194
+Target,Stage,Num_Features,R2_Score,RMSE,MAE
+P,1. Sentinel-2 Bands (12),12,0.0005,32.2226,14.9483
+P,2. + Spectral Indices (20),20,0.0184,31.933,14.5821
+P,3. + Topography (27),27,0.0605,31.2408,13.9821
+P,4. + Climate (34),34,0.2245,28.3829,12.0185
+P,5. + Texture & Space (39),39,0.2714,27.5121,11.0727
+P,6. + Engineered Terms (45),45,0.2935,27.091,10.8665

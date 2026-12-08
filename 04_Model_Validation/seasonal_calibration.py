@@ -93,7 +93,11 @@ def benchmark_calibration_on_2025_2026():
     print("=" * 80)
 
     df = pd.read_csv(pred_file)
-    df['N_Actual'] = df['N_Actual'].clip(0, 500)
+    q1, q3 = np.percentile(df['N_Actual'].dropna(), [25, 75])
+    tukey_fence = round(float(q3 + 3.0 * (q3 - q1)), 1)
+    if (df['N_Actual'] > max(tukey_fence, 560.0)).any():
+        print(f"[Outlier Audit] Capping corrupted N_Actual > {tukey_fence:.1f} kg/ha via Tukey extreme fence.")
+        df['N_Actual'] = df['N_Actual'].clip(0, tukey_fence)
 
     np.random.seed(42)
     anchor_indices = np.random.choice(df.index, size=25, replace=False)

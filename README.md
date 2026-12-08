@@ -10,7 +10,7 @@ An end-to-end digital soil mapping, satellite remote sensing, multi-temporal cal
 The repository is organized into five sequential lifecycle stages:
 
 ```
-c:\Users\t7907\OneDrive\Desktop\Final_Year_Project\Getting Data From images\
+AgriCare/
 │
 ├── 01_OCR_Raw_Data/                   # Stage 1: Soil Health Card Digitization & Ground Truth
 │   ├── extract_soil_ocr.py            # High-precision EasyOCR & OpenCV bounding-box parser
@@ -43,7 +43,8 @@ c:\Users\t7907\OneDrive\Desktop\Final_Year_Project\Getting Data From images\
 ├── 03_Feature_Engineering/            # Stage 3: Statistical Analysis, PCA & Ablation
 │   ├── feature_engineering.py         # Correlation matrices & spectral index engineering
 │   ├── feature_selection_and_ablation.py # PCA scree, loadings & feature ablation
-│   ├── X_all_features.csv             # 39-feature SCORPAN matrix
+│   ├── X_all_features.csv             # 45-feature SCORPAN matrix (39 raw + 6 engineered)
+│   ├── X_raw_45_features.csv          # Unscaled 45-feature SCORPAN matrix for fold-level pipelines
 │   ├── X_pca_features.csv             # Orthogonal PCA transformed feature matrix
 │   ├── y_targets.csv                  # Ground-truth targets (N, P, K, OC)
 │   ├── feature_correlation_heatmap.png # Publication correlation matrix
@@ -82,8 +83,8 @@ c:\Users\t7907\OneDrive\Desktop\Final_Year_Project\Getting Data From images\
 │   ├── train_dual_head_models.py      # Dual-head trainer (Regressors + ICAR Classifiers)
 │   ├── predict_soil.py                # Standalone CLI predictor (Continuous + Class + Confidence)
 │   ├── forecast_2026_2027.py          # 2026–2027 forecasting & ANGRAU fertilizer advisory
-│   ├── sample_input_template.csv      # Sample 39-feature input template
-│   ├── model_metadata.json            # Model schema, 45 features, metrics
+│   ├── sample_input_template.csv      # Sample 39 raw input covariates template (expanded to 45 SCORPAN features)
+│   ├── model_metadata.json            # Model schema, 45 SCORPAN features, Dual-Head Extra-Trees metrics
 │   ├── cross_validation_metrics_39_features.csv # 5-fold CV metrics table
 │   ├── imputer.joblib                 # Serialized median imputer
 │   ├── scaler.joblib                  # Serialized standard scaler
@@ -100,7 +101,7 @@ c:\Users\t7907\OneDrive\Desktop\Final_Year_Project\Getting Data From images\
 ## 🚀 Quick Start Guide
 
 ### 1. Instant Soil Nutrient Prediction (from Root)
-Runs the dual-head ExtraTrees production model on any input CSV containing the standard 39 SCORPAN features:
+Runs the **Dual-Head Extra-Trees** production models (`ExtraTreesRegressor` + `ExtraTreesClassifier`) on any input CSV containing the **39 raw SCORPAN input covariates (automatically expanded to 45 engineered SCORPAN features)**:
 
 ```powershell
 # Run with sample template
@@ -121,7 +122,7 @@ python predict.py path/to/your_input_features.csv
 ---
 
 ### 2. 2026–2027 Unified Forecasting & ANGRAU Fertilizer Advisory
-Forecasts future soil conditions, assigns official ICAR Soil Health Card fertility classes (Low / Medium / High), and calculates plot-specific fertilizer dosages (Urea, DAP, MOP in kg/acre) based on ANGRAU guidelines:
+Ingests the **39 raw input covariates (expanded to 45 SCORPAN features)**, runs the **Dual-Head Extra-Trees** models (with optional $N=25$ anchor calibration), assigns official ICAR Soil Health Card fertility classes (Low / Medium / High), and calculates plot-specific fertilizer dosages (Urea, DAP, MOP in kg/acre) based on ANGRAU guidelines:
 
 ```powershell
 python 05_Production_Models/forecast_2026_2027.py --crop Paddy
@@ -151,10 +152,10 @@ python 04_Model_Validation/seasonal_calibration.py
 
 | Nutrient | Variance Explained ($R^2$) | Pearson Correlation ($r$) | Normalized Accuracy ($1 - \text{NRMSE}$) | **ICAR Fertility Class Accuracy** | Safe-Tier Agreement | Agronomic Tolerance ($\le \pm 15\%$) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Nitrogen ($N$)** | **$0.5962$** | **$0.7731$** | **$88.25\%$** | **$96.92\%$** | **$100.0\%$** | **$80.53\%$** |
-| **Phosphorus ($P$)** | **$0.2935$** | **$0.5660$** | **$95.01\%$** | **$70.63\%$** | **$93.95\%$** | **$98.35\%$** |
-| **Potassium ($K$)** | **$0.6876$** | **$0.8390$** | **$85.03\%$** | **$78.22\%$** | **$96.04\%$** | **$79.76\%$** |
-| **Organic Carbon ($OC$)**| **$0.2968$** | **$0.5478$** | **$93.58\%$** | **$86.91\%$** | **$96.26\%$** | **$96.48\%$** |
+| **Nitrogen ($N$)** | **$0.5962$** | **$0.7731$** | **$88.25\%$** | **$96.70\%$** | **$100.00\%$** | **$80.53\%$** |
+| **Phosphorus ($P$)** | **$0.2935$** | **$0.5660$** | **$95.01\%$** | **$70.52\%$** | **$93.29\%$** | **$98.35\%$** |
+| **Potassium ($K$)** | **$0.6877$** | **$0.8390$** | **$85.03\%$** | **$78.33\%$** | **$96.48\%$** | **$79.76\%$** |
+| **Organic Carbon ($OC$)**| **$0.2968$** | **$0.5478$** | **$93.58\%$** | **$86.80\%$** | **$96.81\%$** | **$96.48\%$** |
 
 ---
 
@@ -171,20 +172,20 @@ python 04_Model_Validation/seasonal_calibration.py
 
 ---
 
-## 🛡️ Conformalized Quantile Regression (CQR) Uncertainty Calibration
+## 🛡️ Conformalized Quantile Regression (CQR) Post-$\Delta$ Uncertainty Calibration
 
-Following rigorous international pedometrics evaluation standards, raw Quantile Random Forest (QRF) intervals were upgraded using **Conformalized Quantile Regression (CQR; Romano et al., NeurIPS 2019)** to eliminate empirical undercoverage:
+Following rigorous international pedometrics evaluation standards, Quantile Random Forest (QRF) intervals were shifted by the $N=25$ few-shot seasonal bias offset ($\Delta$) and calibrated via 80/20 **Conformalized Quantile Regression (CQR; Romano et al., NeurIPS 2019)** on post-$\Delta$ target-season residuals ($N_{\text{calib}}=182$, $N_{\text{test}}=731$) to restore exchangeability and achieve $\ge 90.0\%$ empirical coverage across all targets:
 
-| Target Nutrient | Unit | Target Nominal | Raw QRF PICP (%) | Conformal Offset ($\hat{q}_{\text{conf}}$) | **CQR Calibrated PICP (%)** | CQR Calibrated MPIW | Coverage Status |
+| Target Nutrient | Unit | Target Nominal | Post-$\Delta$ QRF PICP (%) | Conformal Offset ($\hat{q}_{\text{conf}}$) | **Post-$\Delta$ CQR PICP (%)** | CQR Calibrated MPIW | Coverage Status |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Nitrogen ($N$)** | kg/ha | 90.0% | 68.12% | $+25.00$ | **82.52%** | 214.86 | Substantial Gain ($\Delta +14.4\%$) |
-| **Nitrogen ($N$)** | kg/ha | 95.0% | 77.08% | $+25.00$ | **88.91%** | 243.15 | Substantial Gain ($\Delta +11.8\%$) |
-| **Phosphorus ($P$)** | kg/ha | 90.0% | 95.10% | $+0.10$ | **95.10%** | 155.15 | Fully Covered ($\ge 90.0\%$) |
-| **Phosphorus ($P$)** | kg/ha | 95.0% | 96.27% | $+0.11$ | **96.27%** | 162.71 | Fully Covered ($\ge 95.0\%$) |
-| **Potassium ($K$)** | kg/ha | 90.0% | 75.27% | $+27.40$ | **86.67%** | 499.75 | Substantial Gain ($\Delta +11.4\%$) |
-| **Potassium ($K$)** | kg/ha | 95.0% | 88.06% | $+49.40$ | **97.01%** | 630.77 | Fully Covered ($\ge 95.0\%$) |
-| **Organic Carbon ($OC$)** | % | 90.0% | 73.67% | $+0.11$ | **92.86%** | 1.31 | Fully Covered ($\ge 90.0\%$) |
-| **Organic Carbon ($OC$)** | % | 95.0% | 83.48% | $+0.13$ | **98.51%** | 1.52 | Fully Covered ($\ge 95.0\%$) |
+| **Nitrogen ($N$)** | kg/ha | 90.0% | 69.49% | $+59.20$ | **94.94%** | 295.22 | Fully Covered ($\ge 90.0\%$) |
+| **Nitrogen ($N$)** | kg/ha | 95.0% | 75.92% | $+46.28$ | **95.35%** | 307.60 | Fully Covered ($\ge 95.0\%$) |
+| **Phosphorus ($P$)** | kg/ha | 90.0% | 91.66% | $+0.64$ | **94.53%** | 139.63 | Fully Covered ($\ge 90.0\%$) |
+| **Phosphorus ($P$)** | kg/ha | 95.0% | 92.75% | $+0.64$ | **96.03%** | 158.28 | Fully Covered ($\ge 95.0\%$) |
+| **Potassium ($K$)** | kg/ha | 90.0% | 54.04% | $+126.94$ | **93.16%** | 696.27 | Fully Covered ($\ge 90.0\%$) |
+| **Potassium ($K$)** | kg/ha | 95.0% | 59.10% | $+127.77$ | **98.36%** | 783.74 | Fully Covered ($\ge 95.0\%$) |
+| **Organic Carbon ($OC$)** | % | 90.0% | 96.31% | $-0.06$ | **93.30%** | 0.82 | Fully Covered ($\ge 90.0\%$) |
+| **Organic Carbon ($OC$)** | % | 95.0% | 98.08% | $-0.01$ | **97.95%** | 1.14 | Fully Covered ($\ge 95.0\%$) |
 
 *Run Script:* `python 04_Model_Validation/pedometric_evaluation/pedometric_metrics.py`  
 *Benchmark CSV:* [`04_Model_Validation/results/uncertainty_bounds_cqr_comparison.csv`](04_Model_Validation/results/uncertainty_bounds_cqr_comparison.csv)
@@ -197,10 +198,10 @@ To audit and eliminate spatial autocorrelation data leakage between geographical
 
 | Target Nutrient | Unit | Random CV $R^2$ | **Spatial Block CV $R^2$** | Random ICAR Class Acc (%) | **Spatial ICAR Class Acc (%)** | Random Safe-Tier (%) | **Spatial Safe-Tier (%)** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Nitrogen ($N$)** | kg/ha | 0.5949 | $-0.0373$ | 96.81% | **89.22%** | 100.00% | **100.00%** |
-| **Phosphorus ($P$)** | kg/ha | 0.2927 | $-0.1070$ | 70.52% | **35.97%** | 93.84% | **93.18%** |
-| **Potassium ($K$)** | kg/ha | 0.6872 | $-0.5484$ | 78.33% | **28.93%** | 96.04% | **55.78%** |
-| **Organic Carbon ($OC$)** | % | 0.2963 | $-0.0512$ | 86.91% | **85.15%** | 96.37% | **95.05%** |
+| **Nitrogen ($N$)** | kg/ha | 0.5962 | $-0.0472$ | 96.70% | **89.00%** | 100.00% | **100.00%** |
+| **Phosphorus ($P$)** | kg/ha | 0.2935 | $-0.1077$ | 70.52% | **34.10%** | 93.29% | **91.09%** |
+| **Potassium ($K$)** | kg/ha | 0.6877 | $-0.5452$ | 78.33% | **29.26%** | 96.48% | **56.66%** |
+| **Organic Carbon ($OC$)** | % | 0.2968 | $-0.0552$ | 86.80% | **85.15%** | 96.81% | **95.05%** |
 
 * **Empirical Insight**: While continuous $R^2$ exhibits a spatial penalty when evaluating on completely distant regional sectors, **ICAR classification accuracy and Safe-Tier agreement remain exceptionally high ($89.22\%$ for N, $85.15\%$ for OC, and $93\text{--}100\%$ Safe-Tier)**. This provides rigorous empirical justification for **Few-Shot Seasonal Adaptation ($N=25$)** when deploying into unseen mandals.
 

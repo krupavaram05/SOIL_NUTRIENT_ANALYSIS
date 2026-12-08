@@ -64,6 +64,7 @@ $RECYCLE.BIN/
 
 # Temporary Run Logs & Scratch Files
 *.log
+*.tmp
 scratch/
 temp/
 tmp/
@@ -72,6 +73,7 @@ temp_agricare/
 # Intermediate CLI Prediction Exports
 *_predictions.csv
 *_forecast_advisory.csv
+*_forecast_advisory.metadata.json
 
 # Local raw photos and scans
 Soil health card sector blue/
