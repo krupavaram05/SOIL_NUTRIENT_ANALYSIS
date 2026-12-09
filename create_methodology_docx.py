@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Generates Chapter3_Methodology_AgriCare_v7.docx and synchronizes Chapter3_Methodology_AgriCare_v5.docx.
-Incorporates all 5 Critical Peer-Review Corrections & Architectural Harmonization:
-1. Fix Data Leakage in Algorithm 4 (Imputer and Scaler fitted on X_train only within each fold).
-2. Standardize Feature Count to EXACTLY 45 features across Section 3.2.2, 3.2.3, Table 3.2, and Algorithm 3.
-3. Include ExtraTrees in Algorithm 5 for temporal out-of-time validation.
-4. Topographic Elevation-Slope Proxy Index (Proxy TWI) formulation for low-relief coastal plains.
-5. Dual bare-soil spectral masking (NDVI < 0.25 and BSI > 0.05) in Section 3.2.1 and Algorithm 1.
-6. Harmonized ANGRAU fertilizer advisory equations (DAP-first coupled mass balance in kg/acre).
+Generates Chapter3_Methodology_Final.docx cleanly with updated figures (chapter3_figures/fig_3_*.png)
+and unified post-3712bbc metrics, equations, algorithms, and citations:
+1. Fold-isolated spatial centering, MedianImputer, and StandardScaler fitted on X_train only.
+2. Exact 45 SCORPAN features (39 baseline + 3 physical interactions + 3 centered spatial polynomials).
+3. Unified ExtraTreesRegressor (400 trees, depth 16) across CV, feature selection, temporal, and CQR.
+4. Train-only Tukey extreme fence (Q3 + 3*IQR = 404.0 kg/ha computed on 2023-25 D_train).
+5. Zero-leakage historical out-of-fold post-Delta CQR (N_hist=1,850, N_test=913, q_hat >= 0).
+6. Harmonized ANGRAU fertilizer stoichiometry (Paddy DAP-first mass balance; Groundnut/Cotton baselines).
 """
 
 from pathlib import Path
@@ -62,33 +62,31 @@ def add_code_block(doc, text):
     run.font.size = Pt(8.5)
     run.font.color.rgb = RGBColor(0x1B, 0x26, 0x31)
 
-def add_figure_callout(doc, fig_title, fig_desc):
+def add_figure_callout(doc, fig_title, fig_desc, img_name=None):
+    fig_dir = Path(__file__).resolve().parent / "chapter3_figures"
+    if img_name and (fig_dir / img_name).exists():
+        p_img = doc.add_paragraph()
+        p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_img.paragraph_format.space_before = Pt(6)
+        p_img.paragraph_format.space_after = Pt(2)
+        p_img.add_run().add_picture(str(fig_dir / img_name), width=Inches(6.15))
+
     p = doc.add_paragraph()
-    p.paragraph_format.left_indent = Inches(0.3)
-    p.paragraph_format.right_indent = Inches(0.3)
-    p.paragraph_format.space_before = Pt(6)
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER if (img_name and (fig_dir / img_name).exists()) else WD_ALIGN_PARAGRAPH.LEFT
+    p.paragraph_format.space_before = Pt(3)
     p.paragraph_format.space_after = Pt(6)
-    pPr = p._p.get_or_add_pPr()
-    pBdr = OxmlElement('w:pBdr')
-    bdr = OxmlElement('w:left')
-    bdr.set(qn('w:val'), 'single')
-    bdr.set(qn('w:sz'), '18') # 2.25 pt
-    bdr.set(qn('w:space'), '6')
-    bdr.set(qn('w:color'), '1B4F72')
-    pBdr.append(bdr)
-    pPr.append(pBdr)
-    
-    r_title = p.add_run(f"[{fig_title}]\n")
+    r_title = p.add_run(f"{fig_title}\n" if not (img_name and (fig_dir / img_name).exists()) else fig_title)
     r_title.bold = True
-    r_title.font.name = 'Arial'
+    r_title.font.name = 'Times New Roman'
     r_title.font.size = Pt(9.5)
     r_title.font.color.rgb = RGBColor(0x15, 0x43, 0x60)
-    
-    r_desc = p.add_run(fig_desc)
-    r_desc.italic = True
-    r_desc.font.name = 'Times New Roman'
-    r_desc.font.size = Pt(9)
-    r_desc.font.color.rgb = RGBColor(0x33, 0x33, 0x33)
+
+    if not (img_name and (fig_dir / img_name).exists()):
+        r_desc = p.add_run(fig_desc)
+        r_desc.italic = True
+        r_desc.font.name = 'Times New Roman'
+        r_desc.font.size = Pt(9)
+        r_desc.font.color.rgb = RGBColor(0x33, 0x33, 0x33)
 
 def build_chapter_3(output_path: Path):
     doc = docx.Document()
@@ -109,7 +107,7 @@ def build_chapter_3(output_path: Path):
 
     # Document Header Tag
     p_meta = doc.add_paragraph()
-    r_meta = p_meta.add_run("AGRICARE: DIGITAL SOIL NUTRIENT & CARBON PREDICTION FRAMEWORK")
+    r_meta = p_meta.add_run("CHAPTER 3: DIGITAL SOIL NUTRIENT & CARBON PREDICTION METHODOLOGY")
     r_meta.font.name = 'Arial'
     r_meta.font.size = Pt(9)
     r_meta.font.bold = True
@@ -127,12 +125,11 @@ def build_chapter_3(output_path: Path):
     h1.paragraph_format.space_after = Pt(12)
 
     doc.add_paragraph(
-        "This chapter explains, step by step, how the proposed AgriCare system estimates the nutrient status of agricultural soil "
+        "This chapter explains, step by step, how the proposed system estimates the nutrient status of agricultural soil "
         "from satellite and environmental data and how it turns that estimate into a practical fertilizer recommendation. "
         "The explanation moves from the whole to the parts. Section 3.1 gives an overview of the complete system: the problem, the central idea, "
-        "the data, and the way the stages are connected. Section 3.2 takes each stage in turn and describes the reasoning behind it, the mathematical "
-        "relations it uses, a diagram of its working, and a formal algorithm. Section 3.3 joins all the stages into one flowchart that shows the "
-        "order of execution and the decisions taken on the way."
+        "data provenance, operational bounds (within-network interpolation; parcel-level CSV output), and the pipeline architecture. "
+        "Section 3.2 specifies each computational stage with equations, diagnostics, and algorithms. Section 3.3 integrates all stages into one flowchart."
     )
 
     # 3.1 Overview
@@ -198,12 +195,15 @@ def build_chapter_3(output_path: Path):
 
     doc.add_paragraph(
         "The study area is SPSR Nellore District, Andhra Pradesh, situated along the southeastern coast of India. An irrigated deltaic wetland plain "
-        "(dominated by paddy) coexists with rainfed semi-arid uplands (cotton, groundnut, and maize). Ground-truth soil chemistry originates from "
-        "909 geo-referenced Soil Health Card (SHC) laboratory wet-chemistry records across 46 mandals. Multi-year transferability experiments utilize "
-        "three harmonized datasets for 2023–24 (948 samples), 2024–25 (952 samples), and 2025–26 (938 samples). "
-        "Explanatory covariates are derived from four open sources on Google Earth Engine (GEE): (1) Sentinel-2 MSI Level-2A surface reflectance (12 bands); "
-        "(2) NASA SRTM 30m DEM (7 geomorphometric derivatives); (3) ECMWF ERA5-Land reanalysis & TerraClimate (7 climate variables); and "
-        "(4) ISRIC SoilGrids 250m (clay, silt, and sand fractions in g/kg)."
+        "(dominated by paddy) coexists with rainfed semi-arid uplands (cotton, groundnut, and maize). Primary ground-truth soil chemistry originates from "
+        "N = 909 geo-referenced Soil Health Card (SHC; 0–15 cm; ICAR, 2015) records filtered from 973 digitized SHC cards (972 valid geocoded points reduced to "
+        "909 complete non-null observations after GEE raster sampling excluded 63 eastern coastal-fringe records lacking SoilGrids/raster coverage). "
+        "These legacy/convenience samples support model-based validation for within-network interpolation (Wadoux et al., 2020). Three separate district-level "
+        "WMS SHC cohorts cover cycles 2023–24 (948 samples; GEE window 2023-01-01 to 2024-03-31 encompassing April–June 2023), 2024–25 (952 samples; "
+        "2024-01-01 to 2025-03-31 encompassing April–June 2024), and 2025–26 (938 samples; 2025-01-01 to 2026-12-30 encompassing April–June 2025/2026), sharing "
+        "only 0, 7, and 161 coordinate–nutrient matches with the N=909 baseline respectively. Explanatory covariates derive from four open GEE sources: "
+        "(1) Sentinel-2 L2A reflectance (12 bands, 10 m grid); (2) NASA SRTM 30 m DEM; (3) ECMWF ERA5-Land reanalysis (≈ 9 km, 0–7 cm topsoil proxies); "
+        "and (4) ISRIC SoilGrids (250 m, 0–5 cm topsoil texture proxies in g/kg)."
     )
 
     # 3.1.4 Architecture
@@ -215,23 +215,24 @@ def build_chapter_3(output_path: Path):
     r3_4.font.color.rgb = RGBColor(0x21, 0x61, 0x8C)
 
     doc.add_paragraph(
-        "AgriCare is organized into four computational stages that follow one another (Figure 3.1), operating on the validated ground-truth dataset "
+        "The proposed pipeline is organized into four sequential computational stages (Figure 3.1), operating on the validated ground-truth dataset "
         "prepared in the initial digitization phase:\n"
         "• Stage 1 (Satellite and Environmental Covariate Extraction): Bare-soil Sentinel-2 reflectance during the dry pre-sowing window (April–June) "
-        "passing dual spectral filtering (NDVI < 0.25 and BSI > 0.05), resampled to 10m, and sampled alongside SRTM DEM, ERA5-Land, and SoilGrids (39 baseline covariates).\n"
-        "• Stage 2 (Feature Engineering and Selection): Derives 6 physical interaction and centered spatial polynomial terms, producing the standardized "
-        "45-dimensional feature matrix; performs zero-leakage fold-level imputation and scaling, and evaluates feature utility via PCA, RFE, TreeSHAP, and ablation.\n"
-        "• Stage 3 (Dual-Head Modelling, Validation and Domain Adaptation): Trains an ExtraTreesRegressor for continuous nutrient quantities and a dedicated "
-        "ExtraTreesClassifier for ICAR statutory fertility classes; validates under random 5-fold, spatial-block, and temporal out-of-time splits; adapts to new seasons "
-        "using K=25 anchors, and bounds prediction uncertainty via Conformalized Quantile Regression (CQR).\n"
-        "• Stage 4 (Prediction and Fertilizer Advisory): Converts predicted ICAR fertility classes into ANGRAU STCR commercial fertilizer mass-balance "
-        "prescriptions (Urea, DAP, MOP in kg/acre)."
+        "passing dual spectral filtering (NDVI < 0.25 and BSI > 0.05), resampled to 10 m, and sampled alongside SRTM DEM, ERA5-Land, and SoilGrids (39 baseline covariates).\n"
+        "• Stage 2 (Feature Engineering and Selection): Derives 6 physical interaction and fold-centered spatial polynomial terms, producing the "
+        "45-dimensional SCORPAN feature matrix; performs fold-isolated imputation and scaling, and evaluates feature utility via PCA, ET-RFE, OOF Permutation/SHAP, VIF pruning, and ablation.\n"
+        "• Stage 3 (Dual-Head Modelling, Validation and Domain Adaptation): Trains a unified ExtraTreesRegressor (400 trees) and ExtraTreesClassifier (350 trees); "
+        "validates under fold-isolated random 5-fold CV, 5-block spatial CV, and temporal out-of-time splits; adapts to new seasons using K=25 anchors, and bounds "
+        "uncertainty via zero-leakage historical out-of-fold CQR (N_hist=1,850, q_hat >= 0; Potassium MPIW > 600 triggers lab soil test warning).\n"
+        "• Stage 4 (Prediction and Fertilizer Advisory): Converts predicted ICAR fertility classes into ANGRAU STCR commercial fertilizer prescriptions "
+        "delivered strictly as parcel-level CSV outputs (Urea, DAP, MOP in kg/acre)."
     )
     add_figure_callout(
         doc,
-        "Figure 3.1: High-Level Schematic of the Four-Stage AgriCare Pipeline",
+        "Figure 3.1: High-Level Schematic of the Four-Stage Digital Soil Mapping Pipeline",
         "The diagram displays the end-to-end data progression from digitized Soil Health Cards (N=909) through Stage 1 covariate sampling (39 baseline), "
-        "Stage 2 feature engineering (45-D matrix), Stage 3 dual-head Extra-Trees modeling and calibration, to Stage 4 ANGRAU precision fertilizer dosing."
+        "Stage 2 feature engineering (45-D matrix), Stage 3 dual-head Extra-Trees modeling and calibration, to Stage 4 ANGRAU precision fertilizer dosing.",
+        img_name="fig_3_1.png"
     )
 
     # 3.1.5 Ground-Truth Digitization
@@ -243,10 +244,11 @@ def build_chapter_3(output_path: Path):
     r3_5.font.color.rgb = RGBColor(0x21, 0x61, 0x8C)
 
     doc.add_paragraph(
-        "The four computational stages work on a table of laboratory values compiled from physical Soil Health Cards. In the preparatory stage "
-        "(Stage 1 of the repository, 01_OCR_Raw_Data), 909 bilingual Soil Health Cards are scanned, cleaned via OpenCV adaptive thresholding, "
-        "parsed by EasyOCR, and validated by physical range checks. The remaining four repository modules (02_Satellite_Covariates, 03_Feature_Engineering, "
-        "04_Model_Validation, and 05_Production_Models) correspond directly to the four computational stages of the predictive core."
+        "The four computational stages operate on laboratory values parsed from physical Soil Health Cards. In the preparatory stage "
+        "(01_OCR_Raw_Data), 973 bilingual Soil Health Cards are scanned, cleaned via OpenCV adaptive thresholding, parsed by EasyOCR, "
+        "and screened by physical range checks (972 valid geocoded records; N = 909 complete non-null SCORPAN points after GEE coastal raster masking). "
+        "Transcription quality relies on domain range filtering rather than a manual EasyOCR CER/WER benchmark against raw card scans. "
+        "The remaining four repository folders (02_Satellite_Covariates, 03_Feature_Engineering, 04_Model_Validation, and 05_Production_Models) map directly to Stages 1–4."
     )
 
     # 3.2 Modular Breakdown
@@ -320,7 +322,8 @@ def build_chapter_3(output_path: Path):
         doc,
         "Figure 3.2: Bare-Soil Compositing and Covariate Extraction (Stage 1)",
         "The top row depicts the Sentinel-2 seasonal filtering, cloud masking, dual bare-soil spectral filtering (NDVI < 0.25, BSI > 0.05), and temporal median compositing. "
-        "The bottom row illustrates sampling of SRTM DEM (7 geomorphometry), ERA5-Land (7 climate), and SoilGrids (3 texture) rasters at the 909 sample coordinates to assemble 39 baseline covariates."
+        "The bottom row illustrates sampling of SRTM DEM (7 geomorphometry), ERA5-Land (7 climate), and SoilGrids (3 texture) rasters at the 909 sample coordinates to assemble 39 baseline covariates.",
+        img_name="fig_3_2.png"
     )
 
     # Algorithm 1
@@ -382,12 +385,13 @@ def build_chapter_3(output_path: Path):
         doc,
         "Figure 3.3: Assembly of the 45-Dimensional SCORPAN Feature Matrix (Stage 2)",
         "The diagram shows the synthesis of 39 baseline covariates (12 bands, 8 indices, 7 geomorphometry, 7 climate, 5 texture/space) with 6 engineered terms "
-        "(3 physical domain interactions and 3 centered spatial polynomials), assembling the complete 909 × 45 feature matrix."
+        "(3 physical domain interactions and 3 centered spatial polynomials), assembling the complete 909 × 45 feature matrix.",
+        img_name="fig_3_3.png"
     )
 
     # Table 3.2
     p_t2 = doc.add_paragraph()
-    r_t2 = p_t2.add_run("Table 3.2: Complete Catalog of the 45 SCORPAN Features in AgriCare")
+    r_t2 = p_t2.add_run("Table 3.2: Complete Catalog of the 45 SCORPAN Features")
     r_t2.bold = True
     r_t2.font.size = Pt(10.5)
 
@@ -420,31 +424,32 @@ def build_chapter_3(output_path: Path):
                 set_cell_background(cell, "F2F4F4")
 
     doc.add_paragraph(
-        "Zero-Leakage Preprocessing Protocol: In all cross-validation procedures, the MedianImputer and StandardScaler are fitted strictly "
-        "on the training partition of each fold and transformed on validation data, maintaining strict zero-leakage protocol:\n"
+        "Fold-Isolated Preprocessing Protocol: In all cross-validation procedures, spatial trend centering, MedianImputer, and StandardScaler are fitted strictly "
+        "on the training partition of each fold and transformed on validation data:\n"
         "    x' = ( x − μ_train ) / σ_train    ... (3.16)\n"
         "    y_trans = ln(1 + y);     ŷ = max( 0,  exp( ŷ_trans ) − 1 )    ... (3.17)"
     )
 
     # Algorithm 2
     p_alg2 = doc.add_paragraph()
-    r_alg2 = p_alg2.add_run("Algorithm 2: Feature Construction and Preprocessing")
+    r_alg2 = p_alg2.add_run("Algorithm 2: Feature Construction and Fold-Isolated Preprocessing")
     r_alg2.bold = True
     r_alg2.font.size = Pt(10)
 
     alg2_text = (
         "Input: X_base (n × 39), training indices 𝒯, evaluation indices ℰ\n"
-        "Output: Scaled feature matrices X_𝒯 and X_ℰ (n × 45)\n"
+        "Output: Scaled feature matrices X_𝒯 and X_ℰ (n × 45), fitted centroid, Imputer, Scaler\n"
         " 1: for each row x in X_base do\n"
         " 2:     compute Aspect_Sin and Aspect_Cos                                 ▹ Eq. (3.10)\n"
         " 3:     compute Clay×Moisture, Temp×VPD, BSI/NDVI                         ▹ Eq. (3.14)\n"
-        " 4:     compute Lat², Lon², Lat×Lon (centred on 14.6642° N, 79.7775° E)   ▹ Eq. (3.15)\n"
-        " 5: end for\n"
-        " 6: assert column count = 45   (12 + 8 + 7 + 7 + 5 + 3 + 3)\n"
-        " 7: Imputer ← MedianImputer.fit(X[𝒯]);   X ← Imputer.transform(X)\n"
-        " 8: Scaler ← ZScoreScaler.fit(X[𝒯]);   X ← Scaler.transform(X)          ▹ Eq. (3.16)\n"
-        " 9: for nutrient j ∈ {P, K} do  y_j ← ln(1 + y_j)                         ▹ Eq. (3.17)\n"
-        "10: return X[𝒯], X[ℰ], Imputer, Scaler"
+        " 4: end for\n"
+        " 5: (φ̄_T, λ̄_T) ← mean(Latitude, Longitude) on X[𝒯] only                 ▹ fold-isolated centroid\n"
+        " 6: compute Lat², Lon², Lat×Lon relative to (φ̄_T, λ̄_T)                  ▹ Eq. (3.15)\n"
+        " 7: assert column count = 45   (12 + 8 + 7 + 7 + 5 + 3 + 3)\n"
+        " 8: Imputer ← MedianImputer.fit(X[𝒯]);   X ← Imputer.transform(X)\n"
+        " 9: Scaler ← ZScoreScaler.fit(X[𝒯]);   X ← Scaler.transform(X)          ▹ Eq. (3.16)\n"
+        "10: for nutrient j ∈ {P, K} do  y_j ← ln(1 + y_j)                         ▹ Eq. (3.17)\n"
+        "11: return X[𝒯], X[ℰ], (φ̄_T, λ̄_T), Imputer, Scaler"
     )
     add_code_block(doc, alg2_text)
 
@@ -457,40 +462,38 @@ def build_chapter_3(output_path: Path):
     r_mod2b.font.color.rgb = RGBColor(0x21, 0x61, 0x8C)
 
     doc.add_paragraph(
-        "To evaluate the predictive utility of each covariate group, two evaluation protocols are executed: (1) an incremental ablation trajectory "
-        "tracking R², RMSE, and MAE as feature tiers are added: Bands (12) -> + Indices (20) -> + Topography (27) -> + Climate (34) -> "
-        "+ Texture/Space (39) -> + Engineered Interactions & Polynomials (45); and (2) a three-paradigm benchmark comparing the full 45-feature space "
-        "against 95% variance PCA and a consensus subset derived from the intersection of Random Forest MDI importance and RFE, interpreted via TreeSHAP."
+        "Under fold-isolated preprocessing 5-fold CV using the unified ExtraTreesRegressor (400 trees, depth 16), two evaluation protocols run inside training folds: "
+        "(1) a 6-tier incremental ablation (12->20->27->34->39->45: N reaches 0.5978, P 0.2958, K 0.6863, OC 0.2936); and (2) three-paradigm comparison against 95% PCA "
+        "(15.8 comps), ET-MDI ∩ ET-RFE consensus subsets (OOF permutation / TreeSHAP), and in-fold VIF <= 5 collinearity pruning (~20 orthogonal features; Bandak et al., 2026)."
     )
     add_figure_callout(
         doc,
         "Figure 3.4: Feature Selection and Incremental Ablation Workflow",
-        "The diagram depicts the three-paradigm feature comparison (All 45 Features vs. 95% PCA vs. Top-10 Consensus Subset) and the six-tier "
-        "incremental ablation sequence evaluating predictive contributions from 12 spectral bands to the complete 45-feature SCORPAN matrix."
+        "The diagram depicts the three-paradigm feature comparison and six-tier incremental ablation using unified 400-tree ExtraTreesRegressor.",
+        img_name="fig_3_4.png"
     )
 
     # Algorithm 3
     p_alg3 = doc.add_paragraph()
-    r_alg3 = p_alg3.add_run("Algorithm 3: Feature Selection and Incremental Ablation")
+    r_alg3 = p_alg3.add_run("Algorithm 3: In-Fold Feature Selection and Incremental Ablation")
     r_alg3.bold = True
     r_alg3.font.size = Pt(10)
 
     alg3_text = (
-        "Input: standardized X_all (n × 45), targets y_j, K_top = 10\n"
-        "Output: feature rankings, ablation curve, comparison of three paradigms\n"
-        " 1: for each target j ∈ {N, P, K, OC} do\n"
-        " 2:     y ← ln(1 + y_j) if j ∈ {P, K} else y_j\n"
-        " 3:     RF ← RandomForest(300 trees, depth 12).fit(X_all, y);  imp ← RF.ImpurityImportance\n"
-        " 4:     shap ← TreeSHAP(RF, X_all)\n"
-        " 5:     rank ← RFE(RandomForest(100 trees, depth 10)).fit(X_all, y)\n"
-        " 6:     S ← Top(imp, K_top) ∩ Top(rank, K_top)      ▹ consensus subset\n"
-        " 7:     for each tier in [bands, +indices, +topography, +climate, +texture, +engineered] do\n"
-        " 8:         record R², RMSE and MAE of Random Forest (150 trees, depth 10) under 5-fold CV\n"
-        " 9:     end for\n"
-        "10:     X_pca ← PCA(variance retained = 0.95).fit_transform(X_all)\n"
-        "11:     report 5-fold R², RMSE and MAE of X_all, X_pca and X_all[S]\n"
-        "12: end for\n"
-        "13: return rankings, ablation tables and comparison table"
+        "Input: unscaled X_raw (n × 45), targets y_j, F = 5 folds, K_top = 10\n"
+        "Output: per-fold rankings, ablation table, VIF pruning benchmark, comparison of paradigms\n"
+        " 1: for fold f = 1 to 5 do (𝒯_f training, 𝒱_f validation; seed 42)\n"
+        " 2:     fit spatial centroid, Imputer_f, Scaler_f strictly on X_raw[𝒯_f]; transform X_tr, X_val\n"
+        " 3:     for each target j ∈ {N, P, K, OC} do\n"
+        " 4:         y ← ln(1 + y_j[𝒯_f]) if j ∈ {P, K} else y_j[𝒯_f]\n"
+        " 5:         ET ← ExtraTreesRegressor(400 trees, depth 16, min leaf 2, max feat 0.65).fit(X_tr, y)\n"
+        " 6:         imp ← ET.ImpurityImportance;  attr ← OOF_Permutation_or_TreeSHAP(ET, X_val)\n"
+        " 7:         rank ← RFE(ExtraTreesRegressor(400 trees, depth 16), step=3).fit(X_tr, y)\n"
+        " 8:         S_f ← Top(imp, K_top) ∩ Top(rank, K_top);  P_f ← Prune(X_tr; |r| ≤ 0.85, VIF ≤ 5)\n"
+        " 9:         evaluate 6 ablation tiers, X_pca (95%), X_all[S_f] and X_all[P_f] on 𝒱_f\n"
+        "10:     end for\n"
+        "11: end for\n"
+        "12: return aggregated rankings, ablation tables, VIF pruning benchmark and paradigm comparison"
     )
     add_code_block(doc, alg3_text)
 
@@ -503,15 +506,17 @@ def build_chapter_3(output_path: Path):
     r_mod3.font.color.rgb = RGBColor(0x21, 0x61, 0x8C)
 
     doc.add_paragraph(
-        "Why two heads? Agronomic fertilizer prescriptions depend on statutory fertility classes (Low, Medium, High) as well as continuous nutrient quantities. "
-        "A single regressor whose continuous output is thresholded produces severe boundary misclassifications. AgriCare trains two complementary heads: "
-        "Head A (ExtraTreesRegressor) for continuous nutrient estimation, and Head B (ExtraTreesClassifier) for statutory ICAR fertility classification."
+        "The system trains two complementary heads on the fold-isolated 45-feature pipeline: Head A (ExtraTreesRegressor, 400 trees, depth 16) for continuous nutrient estimation, "
+        "and Head B (ExtraTreesClassifier, 350 trees, depth 14, class_weight='balanced') for stationary within-network ICAR fertility classification (Table 3.3). "
+        "When calibrated for non-stationary cross-season domain shift via K=25 anchors, classes derive from ICAR(ŷ_cal). Nested GridSearchCV verifies hyperparameters via "
+        "3-Fold Random Shuffled CV (seed=42, scoring r2 / accuracy; random rather than spatial-block CV)."
     )
     add_figure_callout(
         doc,
         "Figure 3.5: Dual-Head Machine Learning Architecture (Stage 3)",
         "The diagram shows the 45-D feature matrix feeding into Head A (continuous ExtraTreesRegressor with log target transforms and inverse clipping) "
-        "and Head B (ExtraTreesClassifier outputting ICAR fertility tiers with calibrated confidence scores)."
+        "and Head B (ExtraTreesClassifier outputting ICAR fertility tiers with calibrated confidence scores).",
+        img_name="fig_3_5.png"
     )
 
     doc.add_paragraph(
@@ -560,29 +565,28 @@ def build_chapter_3(output_path: Path):
 
     # Algorithm 4
     p_alg4 = doc.add_paragraph()
-    r_alg4 = p_alg4.add_run("Algorithm 4: Dual-Head Training with Random 5-Fold Validation (Fold-Level Zero-Leakage)")
+    r_alg4 = p_alg4.add_run("Algorithm 4: Dual-Head Training with Fold-Isolated Preprocessing 5-Fold Validation")
     r_alg4.bold = True
     r_alg4.font.size = Pt(10)
 
     alg4_text = (
         "Input: unscaled feature matrix X_raw (n × 45), targets y_j for j ∈ {N, P, K, OC}, tier labels c_j = tier(y_j), folds F = 5\n"
-        "Output: out-of-fold predictions, fitted regressors and classifiers, production imputer and scaler, validation metrics\n"
+        "Output: out-of-fold predictions, unified regressors (400 trees) & classifiers (350 trees), production origin, imputer, scaler\n"
         " 1: partition the sample indices at random into F = 5 folds 𝒱₁ … 𝒱₅ (seed 42)\n"
         " 2: for f = 1 to 5 do, with training indices 𝒯_f = all indices except 𝒱_f\n"
-        " 3:     Imputer_f ← MedianImputer.fit(X_raw[𝒯_f])                    ▹ fitted strictly on training fold\n"
-        " 4:     X_tr ← Imputer_f.transform(X_raw[𝒯_f]);   X_val ← Imputer_f.transform(X_raw[𝒱_f])\n"
-        " 5:     Scaler_f ← ZScoreScaler.fit(X_tr);   X_tr ← Scaler_f.transform(X_tr);   X_val ← Scaler_f.transform(X_val)\n"
-        " 6:     for each target j ∈ {N, P, K, OC} do\n"
-        " 7:         y' ← ln(1 + y_j[𝒯_f]) if j ∈ {P, K} else y_j[𝒯_f]\n"
-        " 8:         REG ← ExtraTrees(400 trees, depth 16, min leaf 2, max features 0.65).fit(X_tr, y')\n"
-        " 9:         ŷ[𝒱_f, j] ← REG.predict(X_val);   if j ∈ {P, K} then ŷ ← max(0, exp(ŷ) − 1)\n"
-        "10:         CLF ← ExtraTreesClassify(350 trees, depth 14, min leaf 2, max features 0.65).fit(X_tr, c_j[𝒯_f])\n"
-        "11:         ĉ[𝒱_f, j] ← CLF.predict(X_val)\n"
-        "12:     end for\n"
-        "13: end for\n"
-        "14: compute R², r, RMSE, MAE, RPD, normalized accuracy, ICAR accuracy, Safe-Tier agreement and tolerance\n"
-        "15: refit imputer, scaler, regressors (450 trees) and classifiers (400 trees) on all 909 samples for Stage 4\n"
-        "16: return models and validation metrics"
+        " 3:     (φ̄_f, λ̄_f) ← mean(Latitude, Longitude) on 𝒯_f; construct Spatial_Lat2, Spatial_Lon2, Spatial_Lat_Lon\n"
+        " 4:     Imputer_f ← MedianImputer.fit(X_raw[𝒯_f]);   Scaler_f ← ZScoreScaler.fit(Imputer_f.transform(X_raw[𝒯_f]))\n"
+        " 5:     for each target j ∈ {N, P, K, OC} do\n"
+        " 6:         y' ← ln(1 + y_j[𝒯_f]) if j ∈ {P, K} else y_j[𝒯_f]\n"
+        " 7:         REG ← ExtraTreesRegressor(400 trees, depth 16, min leaf 2, max features 0.65).fit(X_tr, y')\n"
+        " 8:         ŷ[𝒱_f, j] ← REG.predict(X_val);   if j ∈ {P, K} then ŷ ← max(0, exp(ŷ) − 1)\n"
+        " 9:         CLF ← ExtraTreesClassifier(350 trees, depth 14, min leaf 2, max features 0.65, balanced).fit(X_tr, c_j[𝒯_f])\n"
+        "10:         ĉ[𝒱_f, j] ← CLF.predict(X_val)\n"
+        "11:     end for\n"
+        "12: end for\n"
+        "13: compute R², Adjusted R², r, RMSE, MAE, RPD, RPIQ, CCC, ICAR accuracy, Safe-Tier agreement and tolerance\n"
+        "14: refit production origin (14.664191° N, 79.777472° E), imputer, scaler, REG (400 trees), and CLF (350 trees) on all 909 samples\n"
+        "15: return models and validation metrics"
     )
     add_code_block(doc, alg4_text)
 
@@ -595,16 +599,18 @@ def build_chapter_3(output_path: Path):
     r_mod3b.font.color.rgb = RGBColor(0x21, 0x61, 0x8C)
 
     doc.add_paragraph(
-        "To guard against spatial autocorrelation leakage (Tobler's First Law of Geography), AgriCare validates across three tiers: "
-        "(1) Level 1 (Random 5-Fold CV) establishing baseline performance; (2) Level 2 (Spatial-Block CV) holding out 5 complete geographic clusters "
-        "to evaluate spatial generalization penalties; and (3) Level 3 (Temporal Out-of-Time Validation) training on 2023–24 and 2024–25 (~1,900 samples) "
-        "and evaluating on the unseen 2025–26 cycle (938 samples). Algorithm 5 benchmarks ExtraTrees against Random Forest, Ridge, and PLS."
+        "To guard against spatial autocorrelation leakage (Tobler's First Law of Geography), validation proceeds across three tiers: "
+        "(1) Level 1 (Fold-Isolated Random 5-Fold CV) for within-network interpolation; (2) Level 2 (Spatial-Block CV) holding out 5 K-Means clusters "
+        "(min boundary distance 3.231 km; centroids 24.69–112.94 km) alongside coordinate ablation, Moran's I, and paired t-tests (df=4, directional p > 0.05); "
+        "and (3) Level 3 (Temporal Validation) training on 2023–25 (N=1,900) and testing on 2025–26 (N=938) with a train-only Tukey fence (404.0 kg/ha) "
+        "treating one anomalous nitrogen record (1796.0 kg/ha)."
     )
     add_figure_callout(
         doc,
         "Figure 3.6: Three-Level Validation Framework (Stage 3)",
-        "The diagram outlines the progression from Level 1 random 5-fold CV, Level 2 spatial-block CV (K-Means 5km sectors), to Level 3 temporal "
-        "cross-year testing, along with the complete pedometric evaluation metric suite (R², RMSE, MAE, RPD, RPIQ, CCC, ICAR Acc, Safe-Tier Agreement)."
+        "The diagram outlines the progression from Level 1 random 5-fold CV, Level 2 spatial-block CV (K-Means sectors), to Level 3 temporal "
+        "cross-year testing, along with the complete pedometric evaluation metric suite.",
+        img_name="fig_3_6.png"
     )
 
     doc.add_paragraph(
@@ -623,16 +629,16 @@ def build_chapter_3(output_path: Path):
 
     alg5_text = (
         "Input: coordinates, X (n × 45), cycle datasets D_2023-24, D_2024-25, D_2025-26\n"
-        "Output: spatial-block metrics, out-of-time metrics, saved predictions\n"
-        " 1: g ← KMeans(K = 5).fit_predict(lat, lon)                 ▹ five geographic sectors (or g ← mandal id)\n"
-        " 2: for each fold (train, test) of GroupFolds(5, groups = g) do\n"
-        " 3:     run body of Algorithm 4 on (train, test)              ▹ whole sectors are held out\n"
-        " 4: end for;  report the metrics and spatial penalty R²_random − R²_spatial\n"
-        " 5: cols ← columns common to all cycles;  D_train ← D_2023-24 ∪ D_2024-25;  D_test ← D_2025-26\n"
-        " 6: engineer features (Algorithm 2);  fit imputer and scaler on D_train only\n"
-        " 7: limit N in D_test to [0, 500]                                          ▹ one typing error\n"
-        " 8: for each target j and model m ∈ {ExtraTrees, RandomForest, Ridge, PLS} do\n"
-        " 9:     fit m on D_train (log transform for P, K);  predict D_test;  invert log & clip at 0\n"
+        "Output: spatial-block metrics, coordinate ablation, Moran's I, paired t-tests, out-of-time metrics\n"
+        " 1: g ← KMeans(K = 5).fit_predict(lat, lon)                 ▹ 5 blocks (min boundary sep. 3.231 km)\n"
+        " 2: for each fold (train, test) of GroupKFold(5, groups = g) do\n"
+        " 3:     run fold-isolated Algorithm 4 on 45-feature and 40-physical-only sets\n"
+        " 4: end for;  compute Moran's I (k = 8) & paired t-tests (df = 4) vs RF, Ridge, PLSR\n"
+        " 5: cols ← 39 mutual cross-cycle features;  D_train ← D_2023-24 ∪ D_2024-25;  D_test ← D_2025-26\n"
+        " 6: F_train ← Q₃ + 3·IQR of N in D_train (404.0 kg/ha);  y_N[D_test] ← min(y_N[D_test], F_train)\n"
+        " 7: fit spatial centering, imputer and scaler strictly on D_train\n"
+        " 8: for each target j and model m ∈ {ExtraTrees, RandomForest, Ridge, PLSR} do\n"
+        " 9:     fit m on D_train (ln(1+y) for P, K);  predict D_test;  invert log & clip at 0\n"
         "10:     record R², r, RMSE, MAE, RPD, MBE\n"
         "11: end for\n"
         "12: return metrics"
@@ -648,17 +654,17 @@ def build_chapter_3(output_path: Path):
     r_mod3c.font.color.rgb = RGBColor(0x21, 0x61, 0x8C)
 
     doc.add_paragraph(
-        "Inter-annual variations in monsoon onset and soil moisture induce domain shift across agricultural seasons. AgriCare eliminates "
-        "seasonal bias via Few-Shot Calibration: a tiny batch of K=25 anchor samples is tested in the laboratory, and their mean prediction "
-        "residual Δ is computed and added to all base predictions across the district:\n"
+        "Inter-annual variations in monsoon onset and soil moisture induce domain shift across agricultural seasons. The pipeline corrects "
+        "seasonal bias via Few-Shot Calibration: a batch of K=25 anchor samples is tested in the laboratory, and their mean prediction "
+        "residual Δ is added to all base predictions across the district (reducing ExtraTrees 2025–26 RMSE by 0.3% N, 0.6% P, 7.9% K, and 19.7% OC):\n"
         "    Δ = (1 / K) · Σ_{i=1..K} ( y_i,true − ŷ_i,base )    ... (3.27)\n"
         "    ŷ_calibrated = max( 0,  ŷ_base + Δ )    ... (3.28)"
     )
     add_figure_callout(
         doc,
         "Figure 3.7: Few-Shot Seasonal Calibration Workflow",
-        "Step 1 estimates seasonal offset Δ from K=25 anchors using the pre-trained frozen model. Step 2 applies Δ across all new-season imagery, "
-        "neutralizing annual sensor and rainfall drift without retraining."
+        "Step 1 estimates seasonal offset Δ from K=25 anchors using the pre-trained frozen model. Step 2 applies Δ across remaining parcels.",
+        img_name="fig_3_7.png"
     )
 
     # Algorithm 6
@@ -670,7 +676,7 @@ def build_chapter_3(output_path: Path):
     alg6_text = (
         "Input: trained models 𝓜, new-season samples with features and base predictions ŷ_base, K = 25\n"
         "Output: calibrated predictions ŷ_cal, tiers and benchmark metrics\n"
-        " 1: A ← RandomSample(new-season samples, K = 25, seed 42);  E ← remaining samples\n"
+        " 1: A ← RandomSample(new-season samples, K = 25, seed 42);  E ← remaining samples (913 in 2025–26)\n"
         " 2: for each target j ∈ {N, P, K, OC} do\n"
         " 3:     Δ_j ← mean( y_true[A] − ŷ_base[A] )                                    ▹ Eq. (3.27)\n"
         " 4:     ŷ_cal[E] ← max( 0, ŷ_base[E] + Δ_j )                                  ▹ Eq. (3.28)\n"
@@ -683,45 +689,49 @@ def build_chapter_3(output_path: Path):
 
     # 3.2.7 CQR Uncertainty
     h3_mod3d = doc.add_heading(level=3)
-    r_mod3d = h3_mod3d.add_run("3.2.7 Stage 3 (continued): Prediction Uncertainty by Conformalized Quantile Regression")
+    r_mod3d = h3_mod3d.add_run("3.2.7 Stage 3 (continued): Zero-Leakage Historical OOF Conformalized Quantile Regression")
     r_mod3d.font.name = 'Arial'
     r_mod3d.font.size = Pt(11.5)
     r_mod3d.font.bold = True
     r_mod3d.font.color.rgb = RGBColor(0x21, 0x61, 0x8C)
 
     doc.add_paragraph(
-        "AgriCare provides distribution-free, finite-sample prediction intervals using Conformalized Quantile Regression (CQR). A Quantile Random Forest "
-        "computes raw percentiles (q_lo, q_hi). Non-conformity scores are evaluated on a 20% holdout calibration set, and the interval is widened by q̂:\n"
+        "The system computes uncertainty intervals via zero-leakage Conformalized Quantile Regression (CQR; Romano et al., 2019) directly across "
+        "all 400 fitted trees of the unified ExtraTreesRegressor. Non-conformity scores E_i are evaluated exclusively on historical cross-cycle out-of-fold "
+        "post-Δ residuals (2023–24 <-> 2024–25, N_hist = 1,850, zero 2025–26 split leakage), and q̂ is clamped >= 0 before evaluating all N_test = 913 "
+        "remaining 2025–26 samples (achieving full coverage for P 99.67% and OC 96.93%/98.25%, while N 76.23%/84.99% and K 63.31%/73.82% under-cover "
+        "because 2025–26 variance exceeds 2023–25 variance; Potassium MPIW > 600 kg/ha triggers 'Laboratory soil test recommended'):\n"
         "    E_i = max( q_lo(x_i) − y_i ,  y_i − q_hi(x_i) )    ... (3.29)\n"
-        "    q̂ = quantile of {E_i} at level ceil[(1 − α)(n + 1)] / n;     Interval = [ max(0, q_lo − q̂) ,  q_hi + q̂ ]    ... (3.30)"
+        "    q̂ = max(0, quantile of {E_i} at level ceil[(1 − α)(n + 1)] / n);     Interval = [ max(0, q_lo − q̂) ,  q_hi + q̂ ]    ... (3.30)"
     )
     add_figure_callout(
         doc,
-        "Figure 3.8: Quantile Random Forest with Conformal Calibration (CQR)",
-        "The workflow displays the 80/20 train/calibration split, per-tree quantile extraction (90% and 95%), holdout conformal score calculation, "
-        "and production prediction interval generation with guaranteed marginal coverage (PICP ≥ 90%)."
+        "Figure 3.8: Unified Extra-Trees Ensemble with Historical OOF Conformal Calibration (CQR)",
+        "Displays unified 400-tree ExtraTrees quantiles, zero-leakage historical OOF CQR (N_hist=1,850, q_hat >= 0), and evaluation on N=913 remaining test samples.",
+        img_name="fig_3_8.png"
     )
 
     # Algorithm 7
     p_alg7 = doc.add_paragraph()
-    r_alg7 = p_alg7.add_run("Algorithm 7: Conformalized Quantile Regression")
+    r_alg7 = p_alg7.add_run("Algorithm 7: Zero-Leakage Historical OOF Post-Δ Conformalized Quantile Regression")
     r_alg7.bold = True
     r_alg7.font.size = Pt(10)
 
     alg7_text = (
-        "Input: scaled training set (X, y), test set X_test, nominal level 90% or 95%\n"
-        "Output: calibrated intervals, PICP and MPIW\n"
-        " 1: split (X, y) at random (seed 42) into a proper-training part (80%) and a calibration part (20%)\n"
-        " 2: for each target j ∈ {N, P, K, OC} do\n"
-        " 3:     RF ← RandomForest(350 trees, depth 12).fit(proper-training part, ln(1 + y) if j ∈ {P, K})\n"
-        " 4:     collect tree predictions for calibration and test sets;  invert log & clip at 0 for P, K\n"
-        " 5:     (q_lo, q_hi) ← per-sample percentiles of tree predictions    ▹ 5 / 95 and 2.5 / 97.5\n"
-        " 6:     E_i ← max( q_lo − y_i , y_i − q_hi ) on calibration set          ▹ Eq. (3.29)\n"
-        " 7:     q̂ ← quantile of E at level ceil[(1 − α)(n + 1)] / n\n"
-        " 8:     interval ← [ max(0, q_lo − q̂) ,  q_hi + q̂ ] on test set          ▹ Eq. (3.30)\n"
-        " 9:     PICP ← mean( y ∈ interval );   MPIW ← mean( upper − lower )\n"
-        "10: end for\n"
-        "11: return intervals, PICP, MPIW"
+        "Input: historical cycles D_2023-24, D_2024-25, remaining 2025–26 test set (n = 913), shifts Δ_j, nominal levels 90% and 95%\n"
+        "Output: calibrated intervals, PICP, MPIW, and advisory guardrail flag\n"
+        " 1: for each target j ∈ {N, P, K, OC} do\n"
+        " 2:     for (D_tr, D_va) ∈ {(D_23-24, D_24-25), (D_24-25, D_23-24)} do\n"
+        " 3:         fit spatial centering, imputer, scaler & ExtraTrees(400 trees, depth 16) on D_tr\n"
+        " 4:         collect per-tree quantiles on D_va; invert ln(1+y) for P, K; apply historical anchor shift Δ_c\n"
+        " 5:         collect post-Δ OOF residuals E_i = max(q_lo − y_i, y_i − q_hi)  ▹ pooled N_hist = 1,850\n"
+        " 6:     end for\n"
+        " 7:     q̂ ← max(0, quantile of pooled historical E at level ceil[(1 − α)(n + 1)] / n)  ▹ Eq. (3.30)\n"
+        " 8:     fit unified 400-tree ExtraTrees on full 2023–25; shift test quantiles by Δ_j\n"
+        " 9:     interval ← [ max(0, q_lo − q̂), q_hi + q̂ ] on N = 913 test points; compute PICP & MPIW\n"
+        "10:     if j = K and MPIW_90% > 600 kg/ha then flag 'Laboratory soil test recommended'\n"
+        "11: end for\n"
+        "12: return intervals, PICP, MPIW, flag"
     )
     add_code_block(doc, alg7_text)
 
@@ -734,15 +744,16 @@ def build_chapter_3(output_path: Path):
     r_mod4.font.color.rgb = RGBColor(0x21, 0x61, 0x8C)
 
     doc.add_paragraph(
-        "The advisory engine translates predicted ICAR fertility ratings into commercial fertilizer dosages based on official Soil Test Crop Response (STCR) "
-        "equations published by Acharya N.G. Ranga Agricultural University (ANGRAU) for SPSR Nellore agro-climatic zones (Table 3.4). "
-        "Baseline dosages are scaled by a statutory tier factor f: 1.25 for Low (+25%), 1.00 for Medium (no change), and 0.75 for High (−25%)."
+        "The advisory engine translates predicted ICAR fertility ratings into commercial fertilizer dosages (parcel-level CSV output only) based on official Soil Test Crop Response (STCR) "
+        "guidelines published by Acharya N.G. Ranga Agricultural University (ANGRAU, 2024) and statutory ICAR tier multipliers (ICAR, 2015; Table 3.4): "
+        "f = 1.25 for Low (+25%), 1.00 for Medium (100%), and 0.75 for High (−25%)."
     )
     add_figure_callout(
         doc,
         "Figure 3.9: ANGRAU Precision Fertilizer Advisory Engine (Stage 4)",
         "The flow illustrates the translation of predicted ICAR tiers into statutory adjustment factors, crop baseline selection, DAP-first mass balance, "
-        "nitrogen crediting (0.18 × DAP), and final commercial fertilizer recommendation in kg per acre."
+        "nitrogen crediting (0.18 × DAP), and final commercial fertilizer recommendation in kg per acre.",
+        img_name="fig_3_9.png"
     )
 
     # Table 3.4
@@ -838,18 +849,16 @@ def build_chapter_3(output_path: Path):
 
     table5_data = [
         ("Framework Component", "Hyperparameter / Setting Key", "Empirical Selected Value"),
-        ("Extra-Trees Regressor (Head A)", "trees: validation / final production model", "400 / 450"),
-        ("Extra-Trees Regressor (Head A)", "depth / min samples per leaf / max features", "16 / 2 / 0.65"),
-        ("Extra-Trees Classifier (Head B)", "trees: validation / final production model", "350 / 400"),
-        ("Extra-Trees Classifier (Head B)", "depth / min samples per leaf / max features", "14 / 2 / 0.65"),
-        ("Comparison Models (Temporal)", "Extra-Trees / Random Forest / Ridge / PLS", "350 trees (d=16) / 350 trees (d=12) / 20 alphas / 8 components"),
-        ("Feature Selection", "importance and SHAP / RFE / ablation", "300 trees (d=12) / 100 trees (d=10) / 150 trees (d=10)"),
-        ("Feature Selection", "PCA variance / consensus size", "95% / top-10 tree importance ∩ top-10 RFE"),
-        ("Preprocessing Pipeline", "imputation / scaling / target transform", "median / z-score / ln(1 + y) for P, K"),
-        ("Validation Protocol", "random / spatial-block CV", "5 shuffled folds (seed 42) / K-Means sectors (K = 5)"),
-        ("Validation Protocol", "temporal out-of-time split", "train 2023–24 & 2024–25 (~1900); test 2025–26 (938)"),
-        ("Few-Shot Calibration", "anchor sample batch size K", "25 random; evaluation on remaining 913 test parcels"),
-        ("CQR Uncertainty Engine", "calibration split / quantile forest", "20% holdout / 350 trees, depth 12; levels 90% and 95%")
+        ("Extra-Trees Regressor (Head A)", "trees / depth / leaf / features", "400 / 16 / 2 / 0.65 (3-Fold Random GridSearchCV, r2)"),
+        ("Extra-Trees Classifier (Head B)", "trees / depth / leaf / weight", "350 / 14 / 2 / balanced (3-Fold Random GridSearchCV, accuracy)"),
+        ("Comparison Models (Temporal)", "Extra-Trees / Random Forest / Ridge / PLSR", "400 trees (d=16) / 350 trees (d=12) / RidgeCV / 8 comps"),
+        ("Feature Selection", "importance & OOF perm / RFE / ablation", "400 trees (d=16) / step=3 RFE / 400 trees (d=16); VIF<=5 pruning (~20)"),
+        ("Feature Selection", "PCA variance / consensus size", "95% (~15.8 comps) / top-10 ET-MDI ∩ top-10 ET-RFE"),
+        ("Preprocessing Pipeline", "spatial origin / imputer / scaler / target", "in-fold centroid / median / z-score / ln(1 + y) for P, K"),
+        ("Validation Protocol", "random / spatial-block CV", "5 shuffled folds (within-network) / K-Means K = 5 (min sep 3.231 km)"),
+        ("Validation Protocol", "temporal split / train-only Tukey fence", "train 2023–25 (1,900), test 2025–26 (938); F_train = 404.0 kg/ha"),
+        ("Few-Shot Calibration", "anchor sample batch size K", "25 random (seed 42); evaluation on remaining 913 test parcels"),
+        ("CQR Uncertainty Engine", "calibration source / forest", "Historical OOF (2023–25, N_hist=1,850); 400-tree ET quantiles; q_hat >= 0")
     ]
     t5 = doc.add_table(rows=len(table5_data), cols=3)
     t5.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -884,28 +893,28 @@ def build_chapter_3(output_path: Path):
     )
     add_figure_callout(
         doc,
-        "Figure 3.10: Complete Algorithmic and Data Processing Flowchart of the AgriCare Pipeline",
+        "Figure 3.10: Complete Algorithmic and Data Processing Flowchart of the Proposed Pipeline",
         "The end-to-end decision flowchart traces the computational flow from digitized ground-truth cards (N=909) through Stage 1 satellite extraction, "
-        "Stage 2 45-D feature engineering, Stage 3 dual-head Extra-Trees prediction, seasonal domain drift decision branching (applying Few-Shot offset Δ if yes, "
-        "direct prediction if no), to Stage 4 ANGRAU precision fertilizer prescription generation."
+        "Stage 2 45-D feature engineering, Stage 3 dual-head Extra-Trees prediction, seasonal domain drift decision branching, to Stage 4 ANGRAU parcel CSV advisory.",
+        img_name="fig_3_10.png"
     )
 
     # Table 3.6
     p_t6 = doc.add_paragraph()
-    r_t6 = p_t6.add_run("Table 3.6: Summary of Algorithmic Modules in the AgriCare Framework")
+    r_t6 = p_t6.add_run("Table 3.6: Summary of Algorithmic Modules in the Proposed Framework")
     r_t6.bold = True
     r_t6.font.size = Pt(10.5)
 
     table6_data = [
         ("No.", "Module (Stage)", "Output Artifact", "Key Computational Operations"),
         ("1", "Covariate Extraction (1)", "39 baseline covariates", "Pre-sowing window, QA cloud mask, NDVI < 0.25 & BSI > 0.05 bare-soil filter, median composite"),
-        ("2", "Feature Construction (2)", "45-D scaled matrix", "Spectral indices, aspect sin/cos, Proxy TWI, domain interactions, zero-leakage preprocessing"),
-        ("3", "Feature Selection (2)", "Rankings, 6-tier ablation, PCA", "TreeSHAP, RF-MDI, RFE, 95% PCA, 6-tier incremental ablation curves"),
-        ("4", "Dual-Head Training (3)", "Regressors & ICAR classifiers", "Extra-Trees, ln(1+y) transform, zero-leakage 5-fold cross-validation"),
-        ("5", "Spatial & Temporal Validation (3)", "Honest generalization metrics", "K-Means (K=5) sectors, ExtraTrees vs RandomForest/Ridge/PLS benchmark on 2025–26"),
+        ("2", "Feature Construction (2)", "45-D scaled matrix", "Spectral indices, aspect sin/cos, Proxy TWI, domain interactions, fold-isolated preprocessing"),
+        ("3", "Feature Selection (2)", "Rankings, ablation, VIF pruning", "ET-MDI (400 trees), OOF Permutation/SHAP, ET-RFE, 95% PCA, 6-tier ablation, VIF <= 5"),
+        ("4", "Dual-Head Training (3)", "Regressors & ICAR classifiers", "Unified Extra-Trees (400/350), ln(1+y) transform, fold-isolated 5-fold cross-validation"),
+        ("5", "Spatial & Temporal Validation (3)", "Generalization & spatial diagnostics", "K-Means (K=5) sectors, Moran's I, paired t-tests (df=4), train-only Tukey fence, 2025–26 test"),
         ("6", "Few-Shot Calibration (3)", "Calibrated predictions & tiers", "Mean residual offset Delta from K = 25 seasonal anchors, clip at zero"),
-        ("7", "CQR Uncertainty Engine (3)", "90% and 95% prediction intervals", "Quantile Random Forest, holdout conformal offset q_hat, PICP and MPIW evaluation"),
-        ("8", "Advisory Engine (4)", "Urea, DAP, MOP (kg/acre)", "ICAR tier factors (+25%, 0%, -25%), DAP-first nitrogen mass balance")
+        ("7", "CQR Uncertainty Engine (3)", "90% and 95% prediction intervals", "400-tree ExtraTrees quantiles, post-Delta shift, historical OOF q_hat >= 0, PICP/MPIW"),
+        ("8", "Advisory Engine (4)", "Urea, DAP, MOP (kg/acre CSV)", "ICAR tier factors (+25%, 0%, -25%), DAP-first mass balance (Paddy), baselines (others)")
     ]
     t6 = doc.add_table(rows=len(table6_data), cols=4)
     t6.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -934,12 +943,13 @@ def build_chapter_3(output_path: Path):
     r2_4.font.color.rgb = RGBColor(0x1A, 0x52, 0x76)
 
     doc.add_paragraph(
-        "This chapter described the AgriCare methodology from top to bottom. On the digitized ground truth of 909 Soil Health Cards (Section 3.1.5), "
-        "a cloud-free, vegetation-free bare-soil composite and the terrain, climate and soil-texture layers are collected for every soil-test location (Stage 1); "
-        "45 physically meaningful features are engineered, standardized via zero-leakage fold pipelines, and tested (Stage 2); a dual-head Extra-Trees model "
-        "gives exact nutrient values and fertility classes, validated at three levels, adapted to a new season with 25 anchors, and equipped with conformal "
-        "prediction intervals (Stage 3); and the predicted class is converted into an actionable commercial fertilizer prescription in kg per acre (Stage 4). "
-        "Every module was explained with physical reasoning, formal equations (3.1 to 3.32), structural diagrams, and formal pseudocode (Algorithms 1 to 8). "
+        "This chapter described the proposed methodology from top to bottom. On the validated ground truth of 909 Soil Health Cards (Section 3.1.5), "
+        "a bare-soil composite and terrain, climate and soil-texture layers are collected for every soil-test location (Stage 1); "
+        "45 physically meaningful features are engineered, standardized via fold-isolated pipelines, and screened (Stage 2); a unified dual-head Extra-Trees model "
+        "provides exact nutrient values and fertility classes, validated at three levels, adapted to a new season with K=25 anchors, and equipped with zero-leakage historical OOF CQR "
+        "prediction intervals (Stage 3); and predicted classes convert into parcel-level CSV fertilizer prescriptions in kg per acre (Stage 4). "
+        "Key references cited in this chapter include Bandak et al. (2026, Scientific Reports 16(1), https://doi.org/10.1038/s41598-026-59967-w), "
+        "Wadoux et al. (2020), Roberts et al. (2017), Romano et al. (2019), ANGRAU (2024), and ICAR (2015). "
         "The next chapter describes the experimental setup used to implement and evaluate the methodology."
     )
 
@@ -948,13 +958,4 @@ def build_chapter_3(output_path: Path):
 
 if __name__ == "__main__":
     base_dir = Path(__file__).resolve().parent
-    parent_dir = base_dir.parent
-
-    # Output to Chapter3_Methodology_AgriCare_v7.docx in both places
-    build_chapter_3(base_dir / "Chapter3_Methodology_AgriCare_v7.docx")
-    build_chapter_3(parent_dir / "Chapter3_Methodology_AgriCare_v7.docx")
-    
-    # Also synchronize v5 and Methodology_Revised.docx
-    build_chapter_3(base_dir / "Chapter3_Methodology_AgriCare_v5.docx")
-    build_chapter_3(parent_dir / "Chapter3_Methodology_AgriCare_v5.docx")
-    build_chapter_3(parent_dir / "Methodology_Revised.docx")
+    build_chapter_3(base_dir / "Chapter3_Methodology_Final.docx")
