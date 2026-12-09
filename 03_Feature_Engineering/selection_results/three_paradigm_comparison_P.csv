@@ -1,4 +1,4 @@
 Target,Feature Strategy,Input Dimensions,CV R² Score,RMSE,MAE
-P,1. All Features (45 SCORPAN),45.0,0.2935,27.091,10.8665
-P,"2. PCA Components (95% Var, in-fold)",15.8,0.1726,29.3176,12.8678
-P,3. In-Fold Consensus Subset (RF ∩ RFE),7.8,0.3075,26.8213,10.554
+P,"1. All Features (45 SCORPAN, ExtraTrees)",45.0,0.2958,27.0472,10.8323
+P,"2. PCA Components (95% Var, in-fold ExtraTrees)",15.8,0.1733,29.3058,12.9046
+P,3. In-Fold Consensus Subset (ET-MDI ∩ ET-RFE),8.0,0.3171,26.6349,10.2804

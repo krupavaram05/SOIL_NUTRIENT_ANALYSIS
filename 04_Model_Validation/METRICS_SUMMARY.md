@@ -1,4 +1,4 @@
-# AgriCare: Master Pedometric & Machine Learning Metrics Summary
+# Master Pedometric & Machine Learning Metrics Summary
 ### Digital Soil Nutrient Mapping & Precision Agriculture Pipeline
 **Location:** `04_Model_Validation/`
 
@@ -14,10 +14,10 @@ This document provides the definitive benchmark of all evaluation metrics perfor
 
 | Target Nutrient | Unit | Variance Explained ($R^2$) | Pearson Corr ($r$) | Normalized Acc ($1 - \text{NRMSE}$) | **ICAR Class Acc** | Safe-Tier Agreement | Agronomic Tolerance ($\le \pm 15\%$) | **RPIQ** ($IQR / RMSE$) | **RPD** ($SD / RMSE$) | **Lin's CCC** ($\rho_c$) | RMSE | MAE | Bias (MBE) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Nitrogen ($N$)** | kg/ha | **$0.5962$** | **$0.7731$** | **$88.25\%$** | **$96.70\%$** | **$100.00\%$** | **$80.53\%$** | **$2.510$** | **$1.575$** | **$0.7377$** | 49.805 | 35.647 | $+0.204$ |
-| **Phosphorus ($P$)** | kg/ha | **$0.2935$** | **$0.5660$** | **$95.01\%$** | **$70.52\%$** | **$93.29\%$** | **$98.35\%$** | **$0.709$** | **$1.190$** | **$0.4541$** | 27.091 | 10.866 | $-5.063$ |
-| **Potassium ($K$)** | kg/ha | **$0.6877$** | **$0.8390$** | **$85.03\%$** | **$78.33\%$** | **$96.48\%$** | **$79.76\%$** | **$2.590$** | **$1.790$** | **$0.8123$** | 94.913 | 56.258 | $-20.875$ |
-| **Organic Carbon ($OC$)** | % | **$0.2968$** | **$0.5478$** | **$93.58\%$** | **$86.80\%$** | **$96.81\%$** | **$96.48\%$** | **$1.202$** | **$1.193$** | **$0.4849$** | 0.191 | 0.110 | $+0.002$ |
+| **Nitrogen ($N$)** | kg/ha | **$0.5978$** | **$0.7742$** | **$88.27\%$** | **$96.59\%$** | **$100.00\%$** | **$80.97\%$** | **$2.515$** | **$1.578$** | **$0.7385$** | 49.711 | 35.590 | $+0.198$ |
+| **Phosphorus ($P$)** | kg/ha | **$0.2958$** | **$0.5680$** | **$95.02\%$** | **$70.41\%$** | **$93.18\%$** | **$98.35\%$** | **$0.710$** | **$1.192$** | **$0.4568$** | 27.047 | 10.832 | $-5.059$ |
+| **Potassium ($K$)** | kg/ha | **$0.6863$** | **$0.8382$** | **$85.00\%$** | **$78.66\%$** | **$96.59\%$** | **$79.54\%$** | **$2.584$** | **$1.787$** | **$0.8114$** | 95.121 | 56.454 | $-20.911$ |
+| **Organic Carbon ($OC$)** | % | **$0.2936$** | **$0.5456$** | **$93.56\%$** | **$86.69\%$** | **$96.81\%$** | **$96.26\%$** | **$1.199$** | **$1.190$** | **$0.4846$** | 0.192 | 0.110 | $+0.002$ |
 
 ---
 
@@ -29,7 +29,7 @@ This document provides the definitive benchmark of all evaluation metrics perfor
 | [`pedometric_evaluation/results/csv/production_master_metrics_summary.csv`](pedometric_evaluation/results/csv/production_master_metrics_summary.csv) | Synchronized copy inside the pedometric evaluation results package. |
 | [`results/pedometric_metrics_production_cv.csv`](results/pedometric_metrics_production_cv.csv) | Full pedometric 5-tier evaluation outputs (Adjusted $R^2$, NRMSE, RMSLE, Bias, CCC). |
 | [`results/statistical_significance_ttest.csv`](results/statistical_significance_ttest.csv) | Student's $t$-test & $p$-values confirming statistical significance ($p < 0.001$). |
-| [`results/uncertainty_bounds_quantile_rf.csv`](results/uncertainty_bounds_quantile_rf.csv) | Tier 4 Quantile Random Forest uncertainty bounds (PICP & MPIW for 90% and 95% intervals). |
+| [`results/uncertainty_bounds_quantile_rf.csv`](results/uncertainty_bounds_quantile_rf.csv) | Tier 4 unified 400-tree `ExtraTrees` empirical quantile & historical OOF CQR uncertainty bounds (PICP & MPIW for 90% and 95% intervals). |
 | [`results/pedometric_evaluation_dashboard.png`](results/pedometric_evaluation_dashboard.png) | 6-panel publication-grade evaluation figure (300 DPI). |
 
 ---
@@ -58,18 +58,18 @@ This document provides the definitive benchmark of all evaluation metrics perfor
 
 **Method:** Post-$\Delta$ Conformalized Quantile Regression (CQR; Romano, Patterson & Candès, NeurIPS 2019)  
 **Anchor Shift:** $N = 25$ seasonal anchors ($\Delta$ bias adjustment applied prior to conformalization)  
-**Holdout Calibration:** 20% post-$\Delta$ validation split ($N_{\text{calib}} = 182$) | **Evaluation:** Unseen 80% target set ($N = 731$, 2025–2026 Cycle)
+**Calibration Source:** Historical cross-cycle out-of-fold post-$\Delta$ residuals ($N_{\text{hist}} = 1,850$, clamped $\hat{q}_{\text{conf}} \ge 0$) | **Evaluation:** Unseen remaining target set ($N = 913$, 2025–2026 Cycle)
 
-| Target Nutrient | Unit | Nominal Target | Post-$\Delta$ QRF PICP (%) | Post-$\Delta$ QRF MPIW | Conformal Offset ($\hat{q}_{\text{conf}}$) | **Post-$\Delta$ CQR PICP (%)** | CQR Calibrated MPIW | Coverage Status |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Nitrogen ($N$)** | kg/ha | 90.0% | 69.49% | 184.03 | $+59.20$ | **94.94%** | 295.22 | Fully Covered ($\ge 90.0\%$) |
-| **Nitrogen ($N$)** | kg/ha | 95.0% | 75.92% | 219.87 | $+46.28$ | **95.35%** | 307.60 | Fully Covered ($\ge 95.0\%$) |
-| **Phosphorus ($P$)** | kg/ha | 90.0% | 91.66% | 138.34 | $+0.64$ | **94.53%** | 139.63 | Fully Covered ($\ge 90.0\%$) |
-| **Phosphorus ($P$)** | kg/ha | 95.0% | 92.75% | 156.99 | $+0.64$ | **96.03%** | 158.28 | Fully Covered ($\ge 95.0\%$) |
-| **Potassium ($K$)** | kg/ha | 90.0% | 54.04% | 442.49 | $+126.94$ | **93.16%** | 696.27 | Fully Covered ($\ge 90.0\%$) |
-| **Potassium ($K$)** | kg/ha | 95.0% | 59.10% | 528.59 | $+127.77$ | **98.36%** | 783.74 | Fully Covered ($\ge 95.0\%$) |
-| **Organic Carbon ($OC$)** | % | 90.0% | 96.31% | 0.93 | $-0.06$ | **93.30%** | 0.82 | Fully Covered ($\ge 90.0\%$) |
-| **Organic Carbon ($OC$)** | % | 95.0% | 98.08% | 1.15 | $-0.01$ | **97.95%** | 1.14 | Fully Covered ($\ge 95.0\%$) |
+| Target Nutrient | Unit | Nominal Target | Post-$\Delta$ Raw ET PICP (%) | Post-$\Delta$ Raw ET MPIW | Historical OOF Offset ($\hat{q}_{\text{conf}}$) | **Post-$\Delta$ CQR PICP (%)** | CQR Calibrated MPIW | Coverage Status |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **Nitrogen ($N$)** | kg/ha | 90.0% | 63.86% | 166.27 | $+20.18$ | **76.23%** | 206.64 | Historical OOF Adjusted |
+| **Nitrogen ($N$)** | kg/ha | 95.0% | 73.27% | 195.61 | $+27.89$ | **84.99%** | 251.37 | Historical OOF Adjusted |
+| **Phosphorus ($P$)** | kg/ha | 90.0% | 98.69% | 140.91 | $+47.91$ | **99.67%** | 188.84 | Fully Covered ($\ge 90.0\%$) |
+| **Phosphorus ($P$)** | kg/ha | 95.0% | 99.56% | 152.15 | $+58.70$ | **99.67%** | 210.85 | Fully Covered ($\ge 95.0\%$) |
+| **Potassium ($K$)** | kg/ha | 90.0% | 44.91% | 370.12 | $+53.19$ | **63.31%** | 476.50 | Historical OOF Adjusted |
+| **Potassium ($K$)** | kg/ha | 95.0% | 51.48% | 432.52 | $+62.42$ | **73.82%** | 557.36 | Historical OOF Adjusted |
+| **Organic Carbon ($OC$)** | % | 90.0% | 94.96% | 0.89 | $+0.09$ | **96.93%** | 0.98 | Fully Covered ($\ge 90.0\%$) |
+| **Organic Carbon ($OC$)** | % | 95.0% | 96.93% | 1.03 | $+0.10$ | **98.25%** | 1.13 | Fully Covered ($\ge 95.0\%$) |
 
 *Reference Result File:* [`results/uncertainty_bounds_cqr_comparison.csv`](results/uncertainty_bounds_cqr_comparison.csv)
 
@@ -83,13 +83,13 @@ This document provides the definitive benchmark of all evaluation metrics perfor
 
 | Target Nutrient | Unit | Random CV $R^2$ | **Spatial Block CV $R^2$** | Spatial $R^2$ Penalty | Random ICAR Class Acc (%) | **Spatial ICAR Class Acc (%)** | Random Safe-Tier (%) | **Spatial Safe-Tier (%)** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Nitrogen ($N$)** | kg/ha | 0.5962 | $-0.0472$ | $0.6434$ | 96.70% | **89.00%** | 100.00% | **100.00%** |
-| **Phosphorus ($P$)** | kg/ha | 0.2935 | $-0.1077$ | $0.4012$ | 70.52% | **34.10%** | 93.29% | **91.09%** |
-| **Potassium ($K$)** | kg/ha | 0.6877 | $-0.5452$ | $1.2329$ | 78.33% | **29.26%** | 96.48% | **56.66%** |
-| **Organic Carbon ($OC$)** | % | 0.2968 | $-0.0552$ | $0.3520$ | 86.80% | **85.15%** | 96.81% | **95.05%** |
+| **Nitrogen ($N$)** | kg/ha | 0.5978 | $-0.2046$ | $0.8023$ | 96.59% | **80.53%** | 100.00% | **100.00%** |
+| **Phosphorus ($P$)** | kg/ha | 0.2958 | $-0.1151$ | $0.4109$ | 70.41% | **35.20%** | 93.18% | **91.86%** |
+| **Potassium ($K$)** | kg/ha | 0.6863 | $-0.5739$ | $1.2602$ | 78.66% | **28.93%** | 96.59% | **56.66%** |
+| **Organic Carbon ($OC$)** | % | 0.2936 | $-0.0376$ | $0.3312$ | 86.69% | **85.26%** | 96.81% | **95.05%** |
 
 ### Key Scientific Insights from Spatial Block CV:
-1. **ICAR Classification & Safe-Tier Resilience:** Despite continuous $R^2$ suffering a spatial drop on completely distant unseen blocks, **Nitrogen and Organic Carbon ICAR classification accuracy remain exceptionally high ($89.22\%$ and $85.15\%$)**, and Safe-Tier Agreement for Nitrogen is a perfect **$100.00\%$** (zero severe errors).
+1. **ICAR Classification & Safe-Tier Resilience:** Despite continuous $R^2$ suffering a spatial drop on completely distant unseen blocks, **Nitrogen and Organic Carbon ICAR classification accuracy remain exceptionally high ($80.53\%$ and $85.26\%$)**, and Safe-Tier Agreement for Nitrogen is a perfect **$100.00\%$** (zero severe errors).
 2. **Empirical Rationale for Few-Shot Adaptation:** The drop in continuous $R^2$ across distant regional clusters proves why **Few-Shot Domain Calibration ($N=25$)** is mandatory: when deploying into an entirely new geographic sector, 25 local ground anchors calibrate baseline location shifts.
 
 *Reference Result File:* [`results/spatial_block_cv_metrics.csv`](results/spatial_block_cv_metrics.csv)
@@ -98,7 +98,7 @@ This document provides the definitive benchmark of all evaluation metrics perfor
 
 ## 🛰️ Synthetic Aperture Radar (SAR) Sentinel-1 Dielectric Formulation (Pillar B)
 
-To overcome optical Sentinel-2 penetration limitations for non-reflective phosphate ions (Olsen $P$) and subsoil Organic Carbon ($OC$), AgriCare specifies a multi-sensor C-Band SAR radar integration:
+To overcome optical Sentinel-2 penetration limitations for non-reflective phosphate ions (Olsen $P$) and subsoil Organic Carbon ($OC$), the future architecture specifies a multi-sensor C-Band SAR radar integration:
 
 1. **Backscatter Intensity Extraction ($\text{dB}$):**
    $$\gamma^0_{\text{VV}} = 10 \cdot \log_{10}(\text{DN}_{\text{VV}}), \quad \gamma^0_{\text{VH}} = 10 \cdot \log_{10}(\text{DN}_{\text{VH}})$$

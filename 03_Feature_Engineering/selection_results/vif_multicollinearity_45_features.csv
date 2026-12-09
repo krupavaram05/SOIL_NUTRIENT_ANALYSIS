@@ -21,7 +21,7 @@ B5,0.996101,256.44,True,True
 B11,0.994474,180.96,True,True
 B12,0.993045,143.78,True,True
 BSI,0.992736,137.67,True,True
-Longitude,0.991357,115.7,True,True
+Longitude,0.991358,115.71,True,True
 B7,0.990634,106.77,True,True
 B8A,0.988297,85.45,True,True
 Spatial_Lat_Lon,0.97474,39.59,True,True
@@ -31,10 +31,10 @@ B2,0.965572,29.05,True,True
 Elevation_m,0.965207,28.74,True,True
 BSI_div_NDVI,0.936388,15.72,True,True
 LST_K,0.934096,15.17,True,True
-Latitude,0.908694,10.95,True,True
-Spatial_Lat2,0.888981,9.01,True,False
+Latitude,0.908712,10.95,True,True
+Spatial_Lat2,0.888977,9.01,True,False
 B9,0.882521,8.51,True,False
-Spatial_Lon2,0.87003,7.69,True,False
+Spatial_Lon2,0.870044,7.69,True,False
 Aspect_Sin,0.798182,4.95,False,False
 Hillshade,0.797111,4.93,False,False
 B1,0.768967,4.33,False,False

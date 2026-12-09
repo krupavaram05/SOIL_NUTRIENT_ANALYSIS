@@ -1,13 +1,13 @@
 Target,Unit,Validation_Scope,Morans_I,Expected_I,Z_Score,p_value
-N,kg/ha,Random 5-Fold CV (45 Features),0.0975,-0.0011,5.133,2.8583e-07
-N,kg/ha,Spatial-Block 5-Fold CV (45 Features),0.6206,-0.0011,32.335,0.0
+N,kg/ha,Random 5-Fold CV (45 Features),0.098,-0.0011,5.161,2.4571e-07
+N,kg/ha,Spatial-Block 5-Fold CV (45 Features),0.6569,-0.0011,34.223,0.0
 N,kg/ha,Spatial-Block 5-Fold CV (40 Physical-Only),0.6297,-0.0011,32.807,0.0
-P,kg/ha,Random 5-Fold CV (45 Features),0.0674,-0.0011,3.97,7.1835e-05
-P,kg/ha,Spatial-Block 5-Fold CV (45 Features),0.4385,-0.0011,23.807,0.0
+P,kg/ha,Random 5-Fold CV (45 Features),0.0663,-0.0011,3.906,9.389e-05
+P,kg/ha,Spatial-Block 5-Fold CV (45 Features),0.4427,-0.0011,24.027,0.0
 P,kg/ha,Spatial-Block 5-Fold CV (40 Physical-Only),0.4313,-0.0011,23.42,0.0
-K,kg/ha,Random 5-Fold CV (45 Features),0.1498,-0.0011,7.865,3.7748e-15
-K,kg/ha,Spatial-Block 5-Fold CV (45 Features),0.8505,-0.0011,44.276,0.0
+K,kg/ha,Random 5-Fold CV (45 Features),0.1456,-0.0011,7.648,2.0428e-14
+K,kg/ha,Spatial-Block 5-Fold CV (45 Features),0.8529,-0.0011,44.402,0.0
 K,kg/ha,Spatial-Block 5-Fold CV (40 Physical-Only),0.8327,-0.0011,43.35,0.0
-OC,%,Random 5-Fold CV (45 Features),0.0689,-0.0011,3.74,0.00018423
-OC,%,Spatial-Block 5-Fold CV (45 Features),0.461,-0.0011,24.326,0.0
+OC,%,Random 5-Fold CV (45 Features),0.0644,-0.0011,3.498,0.00046795
+OC,%,Spatial-Block 5-Fold CV (45 Features),0.4527,-0.0011,23.895,0.0
 OC,%,Spatial-Block 5-Fold CV (40 Physical-Only),0.4602,-0.0011,24.29,0.0

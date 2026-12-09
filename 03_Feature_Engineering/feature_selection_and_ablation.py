@@ -9,10 +9,10 @@ Implements peer-reviewed safeguards (Wadoux et al., 2020; Zayani et al.; Suleyma
      - Computes Variance Inflation Factor (VIF) & flags VIF > 5
      - Computes pairwise Pearson |r| & flags |r| > 0.85
      - Benchmarks Extra-Trees, Ridge, and PLSR before vs. after strictly in-fold
-       collinearity pruning (zero leakage).
-  2. Strict Zero-Leakage In-Fold Feature Selection:
-     - SimpleImputer, StandardScaler, PCA (95% variance), RFE, RF-MDI, and TreeSHAP
-       executed strictly inside each 5-fold CV training partition.
+       collinearity pruning (zero leakage, including in-fold spatial centering).
+  2. Strict Zero-Leakage In-Fold Feature Selection (Unified ExtraTreesRegressor: 400 trees, depth 16):
+     - Spatial centering, SimpleImputer, StandardScaler, PCA (95% variance), RFE,
+       ET-MDI, and TreeSHAP / OOF permutation importance executed strictly inside each training fold.
   3. 6-Tier Zayani Incremental Ablation over the full 45-feature catalog:
      - Bands (12) -> +Indices (20) -> +Topography (27) -> +Climate (34)
        -> +Texture/Space (39) -> +Engineered Interactions & Polynomials (45).
@@ -27,7 +27,7 @@ import pandas as pd
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from sklearn.ensemble import RandomForestRegressor, ExtraTreesRegressor
+from sklearn.ensemble import ExtraTreesRegressor
 from sklearn.linear_model import RidgeCV, LinearRegression
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.feature_selection import RFE
@@ -56,8 +56,10 @@ sys.path.append(str(BASE_DIR / "05_Production_Models"))
 
 from train_dual_head_models import (
     ALL_MODEL_FEATURES,
+    BASE_42_NO_POLY_FEATURES,
     CATEGORIZED_FEATURES,
     UNIFIED_ET_REG_PARAMS,
+    ScorpanSpatialPolynomialTransformer,
 )
 
 plt.style.use('seaborn-v0_8-whitegrid' if 'seaborn-v0_8-whitegrid' in plt.style.available else 'default')
@@ -99,7 +101,6 @@ def prune_collinear_features_train_only(X_train_df: pd.DataFrame,
     """
     cols = list(X_train_df.columns)
 
-    # Step 1: Pairwise |r| > corr_thresh
     while len(cols) > 5:
         corr = X_train_df[cols].corr().abs()
         corr_vals = corr.to_numpy(copy=True)
@@ -109,13 +110,11 @@ def prune_collinear_features_train_only(X_train_df: pd.DataFrame,
             break
         i, j = np.unravel_index(np.argmax(corr_vals), corr_vals.shape)
         c1, c2 = cols[i], cols[j]
-        # Drop the feature with larger average correlation to remaining features
         mean_r1 = float(corr_vals[i].mean())
         mean_r2 = float(corr_vals[j].mean())
         drop_col = c1 if mean_r1 >= mean_r2 else c2
         cols.remove(drop_col)
 
-    # Step 2: Iterative VIF > vif_thresh
     while len(cols) > 5:
         vif_df = compute_vif_table(X_train_df[cols])
         top_feat = vif_df.iloc[0]['Feature']
@@ -125,6 +124,35 @@ def prune_collinear_features_train_only(X_train_df: pd.DataFrame,
         cols.remove(top_feat)
 
     return cols
+
+
+def apply_infold_preprocessing(X_tr_raw: pd.DataFrame, X_te_raw: pd.DataFrame, feature_order: list):
+    """
+    Executes strict zero-leakage fold preprocessing:
+      1. Computes spatial polynomials (Spatial_Lat2, Spatial_Lon2, Spatial_Lat_Lon) if included,
+         centered strictly on training fold's mean Latitude/Longitude.
+      2. Fits SimpleImputer(strategy='median') strictly on training fold.
+      3. Fits StandardScaler() strictly on training fold.
+    """
+    tr_copy = X_tr_raw.copy()
+    te_copy = X_te_raw.copy()
+    if any(c in feature_order for c in ('Spatial_Lat2', 'Spatial_Lon2', 'Spatial_Lat_Lon')):
+        lat0 = float(np.nanmean(tr_copy['Latitude'].values))
+        lon0 = float(np.nanmean(tr_copy['Longitude'].values))
+        for df_p in (tr_copy, te_copy):
+            lc = df_p['Latitude'].values - lat0
+            lo = df_p['Longitude'].values - lon0
+            df_p['Spatial_Lat2'] = lc ** 2
+            df_p['Spatial_Lon2'] = lo ** 2
+            df_p['Spatial_Lat_Lon'] = lc * lo
+
+    tr_sub = tr_copy[feature_order]
+    te_sub = te_copy[feature_order]
+    imp = SimpleImputer(strategy='median')
+    scl = StandardScaler()
+    X_tr_s = pd.DataFrame(scl.fit_transform(imp.fit_transform(tr_sub)), columns=feature_order)
+    X_te_s = pd.DataFrame(scl.transform(imp.transform(te_sub)), columns=feature_order)
+    return X_tr_s, X_te_s
 
 
 class SoilFeatureSelector:
@@ -138,14 +166,14 @@ class SoilFeatureSelector:
         self.targets = ['N', 'P', 'K', 'OC']
 
     def load_prepared_data(self):
-        """Loads unscaled 45-feature matrix X_raw_45_features.csv and y_targets.csv."""
+        """Loads unscaled 45-feature SCORPAN dataset (spatial polynomials re-centered in-fold)."""
         print("[*] Loading unscaled 45-feature SCORPAN dataset for zero-leakage analysis...")
         x_raw_path = self.data_dir / "X_raw_45_features.csv"
         y_path = self.data_dir / "y_targets.csv"
         if not x_raw_path.exists():
             raise FileNotFoundError(f"Missing {x_raw_path}. Run feature_engineering.py first.")
 
-        self.X_raw = pd.read_csv(x_raw_path)
+        self.X_raw = pd.read_csv(x_raw_path)[ALL_MODEL_FEATURES]
         self.y = pd.read_csv(y_path)
         assert self.X_raw.shape[1] == 45, f"Expected 45 features, found {self.X_raw.shape[1]}"
         print(f"[+] Loaded X_raw: {self.X_raw.shape[0]} samples x {self.X_raw.shape[1]} features")
@@ -162,7 +190,6 @@ class SoilFeatureSelector:
         scl = StandardScaler()
         X_diag = pd.DataFrame(scl.fit_transform(imp.fit_transform(self.X_raw)), columns=self.X_raw.columns)
 
-        # Pairwise |r| > 0.85
         corr = X_diag.corr()
         high_pairs = []
         cols = list(X_diag.columns)
@@ -180,7 +207,6 @@ class SoilFeatureSelector:
         pairs_csv = self.output_dir / "collinear_pairs_gt_085.csv"
         pairs_df.to_csv(pairs_csv, index=False)
 
-        # VIF across all 45 features
         vif_df = compute_vif_table(X_diag)
         vif_csv = self.output_dir / "vif_multicollinearity_45_features.csv"
         vif_df.to_csv(vif_csv, index=False)
@@ -192,7 +218,7 @@ class SoilFeatureSelector:
         print(f"[+] Feature pairs with |r| > 0.85: {len(pairs_df)}")
         print(f"[+] Saved VIF table -> {vif_csv.name} | Collinear pairs -> {pairs_csv.name}")
 
-        # Before vs. After Collinearity Pruning Benchmark (Strictly In-Fold Zero Leakage)
+        # Before vs. After Collinearity Pruning Benchmark (Strict In-Fold Zero Leakage)
         print("\n[*] Benchmarking Extra-Trees, Ridge, and PLSR: All 45 Features vs. In-Fold Pruned (|r|<=0.85, VIF<=5)...")
         kf = KFold(n_splits=5, shuffle=True, random_state=42)
         bench_records = []
@@ -209,18 +235,16 @@ class SoilFeatureSelector:
                 X_tr_raw, X_te_raw = self.X_raw.iloc[tr_idx], self.X_raw.iloc[te_idx]
                 y_tr = np.log1p(y_raw[tr_idx]) if use_log else y_raw[tr_idx]
 
-                imp_f = SimpleImputer(strategy='median')
-                scl_f = StandardScaler()
-                X_tr_s = pd.DataFrame(scl_f.fit_transform(imp_f.fit_transform(X_tr_raw)), columns=self.X_raw.columns)
-                X_te_s = pd.DataFrame(scl_f.transform(imp_f.transform(X_te_raw)), columns=self.X_raw.columns)
+                # In-fold spatial centering + imputer + scaler
+                X_tr_s, X_te_s = apply_infold_preprocessing(X_tr_raw, X_te_raw, ALL_MODEL_FEATURES)
 
                 # In-fold collinearity pruning (strictly on training fold)
                 kept_cols = prune_collinear_features_train_only(X_tr_s, corr_thresh=0.85, vif_thresh=5.0)
                 pruned_counts.append(len(kept_cols))
 
-                for setting_label, col_subset, store in [
-                    ('Before', list(self.X_raw.columns), preds_before),
-                    ('After', kept_cols, preds_after),
+                for col_subset, store in [
+                    (list(ALL_MODEL_FEATURES), preds_before),
+                    (kept_cols, preds_after),
                 ]:
                     X_tr_sub = X_tr_s[col_subset].values
                     X_te_sub = X_te_s[col_subset].values
@@ -275,17 +299,17 @@ class SoilFeatureSelector:
         return vif_df, pairs_df, bench_df
 
     # -------------------------------------------------------------------------
-    # 2. IN-FOLD FEATURE IMPORTANCE (RF-MDI + TreeSHAP) & RFE + 3-PARADIGM BENCHMARK
+    # 2. IN-FOLD FEATURE SELECTION (UNIFIED EXTRATREES: ET-MDI, TreeSHAP/OOF-Perm, RFE, PCA)
     # -------------------------------------------------------------------------
     def run_infold_selection_and_comparison(self, target: str = 'OC', top_n: int = 15, top_k: int = 10):
         print(f"\n" + "=" * 75)
-        print(f"[*] IN-FOLD ZERO-LEAKAGE SELECTION (RF-MDI, TreeSHAP, RFE, PCA) FOR TARGET: {target}")
+        print(f"[*] IN-FOLD ZERO-LEAKAGE SELECTION (ExtraTrees 400-Tree Unified) FOR TARGET: {target}")
         print("=" * 75)
 
         y_raw = self.y[target].values
         use_log = target in ['P', 'K']
         kf = KFold(n_splits=5, shuffle=True, random_state=42)
-        feat_cols = list(self.X_raw.columns)
+        feat_cols = list(ALL_MODEL_FEATURES)
 
         fold_importances = []
         fold_rfe_ranks = []
@@ -299,47 +323,44 @@ class SoilFeatureSelector:
         pca_dims = []
         cons_counts = []
 
-        for fold_num, (tr_idx, te_idx) in enumerate(kf.split(self.X_raw), start=1):
+        et_single_params = dict(UNIFIED_ET_REG_PARAMS)
+        et_single_params['n_jobs'] = 1  # Safe single-process inside RFE/permutation loops on Windows
+
+        for tr_idx, te_idx in kf.split(self.X_raw):
             X_tr_raw, X_te_raw = self.X_raw.iloc[tr_idx], self.X_raw.iloc[te_idx]
             y_tr_fit = np.log1p(y_raw[tr_idx]) if use_log else y_raw[tr_idx]
             y_te_fit = np.log1p(y_raw[te_idx]) if use_log else y_raw[te_idx]
 
-            imp_f = SimpleImputer(strategy='median')
-            scl_f = StandardScaler()
-            X_tr_s = pd.DataFrame(scl_f.fit_transform(imp_f.fit_transform(X_tr_raw)), columns=feat_cols)
-            X_te_s = pd.DataFrame(scl_f.transform(imp_f.transform(X_te_raw)), columns=feat_cols)
+            X_tr_s, X_te_s = apply_infold_preprocessing(X_tr_raw, X_te_raw, feat_cols)
             oof_X_te_s[te_idx] = X_te_s.values
 
-            # In-fold RF MDI + TreeSHAP / Permutation Importance (strictly fitted on training fold!)
-            rf_sel = RandomForestRegressor(n_estimators=200, max_depth=12, random_state=42, n_jobs=1)
-            rf_sel.fit(X_tr_s, y_tr_fit)
-            fold_importances.append(rf_sel.feature_importances_)
+            # Unified ExtraTreesRegressor (400 trees, max_depth=16, min_samples_leaf=2, max_features=0.65)
+            et_sel = ExtraTreesRegressor(**UNIFIED_ET_REG_PARAMS)
+            et_sel.fit(X_tr_s, y_tr_fit)
+            fold_importances.append(et_sel.feature_importances_)
 
             if HAS_SHAP:
-                explainer = shap.TreeExplainer(rf_sel)
+                explainer = shap.TreeExplainer(et_sel)
                 oof_shap_vals[te_idx] = explainer.shap_values(X_te_s)
             else:
-                perm_res = permutation_importance(rf_sel, X_te_s, y_te_fit, n_repeats=5, random_state=42, n_jobs=1)
+                perm_res = permutation_importance(et_sel, X_te_s, y_te_fit, n_repeats=5, random_state=42, n_jobs=-1)
                 fold_perm_importances.append(perm_res.importances_mean)
 
-            # In-fold RFE (strictly fitted on training fold!)
-            rfe_est = RandomForestRegressor(n_estimators=80, max_depth=10, random_state=42, n_jobs=1)
-            rfe_sel = RFE(estimator=rfe_est, n_features_to_select=1, step=2)
+            # In-fold RFE using unified ExtraTreesRegressor (400 trees, depth 16, step=3)
+            rfe_sel = RFE(estimator=ExtraTreesRegressor(**et_single_params), n_features_to_select=1, step=3)
             rfe_sel.fit(X_tr_s, y_tr_fit)
             fold_rfe_ranks.append(rfe_sel.ranking_)
 
-            # Consensus subset strictly from this training fold
-            top_rf_fold = set(pd.Series(rf_sel.feature_importances_, index=feat_cols).nlargest(top_k).index)
+            # Consensus subset strictly from this training fold (ET-MDI ∩ ET-RFE)
+            top_et_fold = set(pd.Series(et_sel.feature_importances_, index=feat_cols).nlargest(top_k).index)
             top_rfe_fold = set(pd.Series(rfe_sel.ranking_, index=feat_cols).nsmallest(top_k).index)
-            cons_fold = sorted(list(top_rf_fold.intersection(top_rfe_fold)))
+            cons_fold = sorted(list(top_et_fold.intersection(top_rfe_fold)))
             if len(cons_fold) < 6:
-                cons_fold = sorted(list(top_rf_fold.union(top_rfe_fold)))[:top_k]
+                cons_fold = sorted(list(top_et_fold.union(top_rfe_fold)))[:top_k]
             cons_counts.append(len(cons_fold))
 
-            # Paradigm 1: All 45 Features
-            m1 = ExtraTreesRegressor(**UNIFIED_ET_REG_PARAMS)
-            m1.fit(X_tr_s.values, y_tr_fit)
-            p1 = m1.predict(X_te_s.values)
+            # Paradigm 1: All 45 Features (reuses et_sel already fitted strictly on X_tr_s!)
+            p1 = et_sel.predict(X_te_s)
 
             # Paradigm 2: In-fold PCA (95% variance fitted strictly on training fold)
             pca_f = PCA(n_components=0.95, random_state=42)
@@ -364,9 +385,9 @@ class SoilFeatureSelector:
             preds_pca[te_idx] = p2
             preds_cons[te_idx] = p3
 
-        # Aggregate cross-validated MDI importances & RFE ranks
+        # Aggregate cross-validated ExtraTrees MDI importances & RFE ranks
         mean_imp = pd.Series(np.mean(fold_importances, axis=0), index=feat_cols).sort_values(ascending=False)
-        mean_imp.to_csv(self.output_dir / f"rf_importance_{target}.csv", header=["Mean_Fold_Importance"])
+        mean_imp.to_csv(self.output_dir / f"et_importance_{target}.csv", header=["ExtraTrees_MDI_Importance"])
 
         mean_rfe = pd.DataFrame({
             'Feature': feat_cols,
@@ -374,16 +395,16 @@ class SoilFeatureSelector:
         }).sort_values(by='Mean_Fold_RFE_Rank').reset_index(drop=True)
         mean_rfe.to_csv(self.output_dir / f"rfe_ranking_{target}.csv", index=False)
 
-        # Plot Top N Fold-Averaged Importances
+        # Plot Top N Fold-Averaged ExtraTrees Importances
         plt.figure(figsize=(10, 6), dpi=300)
         top_imp = mean_imp.head(top_n).sort_values(ascending=True)
         colors = plt.cm.viridis(np.linspace(0.3, 0.85, len(top_imp)))
         top_imp.plot(kind='barh', color=colors, edgecolor='#333333', linewidth=0.6)
-        plt.title(f'Cross-Validated RF Feature Importance (In-Fold Zero-Leakage) — Target: {target}',
-                  fontsize=12, fontweight='bold', pad=12)
+        plt.title(f'Cross-Validated ExtraTrees Feature Importance (400 Trees, Zero-Leakage) — Target: {target}',
+                  fontsize=11.5, fontweight='bold', pad=12)
         plt.xlabel('Mean Fold Impurity Importance (MDI)', fontsize=10, fontweight='bold')
         plt.tight_layout()
-        plt.savefig(self.output_dir / f"rf_importance_plot_{target}.png")
+        plt.savefig(self.output_dir / f"et_importance_plot_{target}.png")
         plt.close()
 
         # Plot Out-of-Fold TreeSHAP or Permutation Importance summary
@@ -391,16 +412,16 @@ class SoilFeatureSelector:
         if HAS_SHAP:
             oof_X_df = pd.DataFrame(oof_X_te_s, columns=feat_cols)
             shap.summary_plot(oof_shap_vals, oof_X_df, max_display=top_n, show=False)
-            plt.title(f'Out-of-Fold TreeSHAP Summary (Zero-Leakage) — Target: {target}',
+            plt.title(f'Out-of-Fold ExtraTrees TreeSHAP Summary (Zero-Leakage) — Target: {target}',
                       fontsize=12, fontweight='bold', pad=15)
         else:
             mean_perm = pd.Series(np.mean(fold_perm_importances, axis=0), index=feat_cols).sort_values(ascending=False)
-            mean_perm.to_csv(self.output_dir / f"oof_permutation_importance_{target}.csv", header=["Mean_OOF_Perm_Importance"])
+            mean_perm.to_csv(self.output_dir / f"oof_permutation_importance_{target}.csv", header=["ExtraTrees_OOF_Perm_Importance"])
             top_perm = mean_perm.head(top_n).sort_values(ascending=True)
             top_perm.plot(kind='barh', color='#2b5c8f', edgecolor='#333333', linewidth=0.6)
-            plt.title(f'Out-of-Fold Permutation Attribution (Zero-Leakage) — Target: {target}',
-                      fontsize=12, fontweight='bold', pad=15)
-            plt.xlabel('Mean Validation R² Drop on Permutation', fontsize=10, fontweight='bold')
+            plt.title(f'Out-of-Fold ExtraTrees Permutation Attribution (Zero-Leakage) — Target: {target}',
+                      fontsize=11.5, fontweight='bold', pad=15)
+            plt.xlabel('Mean Validation Score Drop on Permutation', fontsize=10, fontweight='bold')
         plt.tight_layout()
         plt.savefig(self.output_dir / f"shap_summary_{target}.png")
         plt.close()
@@ -408,9 +429,9 @@ class SoilFeatureSelector:
         # Compile 3-Paradigm Comparison
         comp_rows = []
         for label, preds, dim_val in [
-            ("1. All Features (45 SCORPAN)", preds_all, 45),
-            (f"2. PCA Components (95% Var, in-fold)", preds_pca, round(float(np.mean(pca_dims)), 1)),
-            (f"3. In-Fold Consensus Subset (RF ∩ RFE)", preds_cons, round(float(np.mean(cons_counts)), 1)),
+            ("1. All Features (45 SCORPAN, ExtraTrees)", preds_all, 45),
+            ("2. PCA Components (95% Var, in-fold ExtraTrees)", preds_pca, round(float(np.mean(pca_dims)), 1)),
+            ("3. In-Fold Consensus Subset (ET-MDI ∩ ET-RFE)", preds_cons, round(float(np.mean(cons_counts)), 1)),
         ]:
             r2 = r2_score(y_raw, preds)
             rmse = float(np.sqrt(mean_squared_error(y_raw, preds)))
@@ -423,7 +444,7 @@ class SoilFeatureSelector:
                 'RMSE': round(rmse, 4),
                 'MAE': round(mae, 4),
             })
-            print(f" [+] {label:<38}: Dim={dim_val:<4} | R2={r2:6.4f} | RMSE={rmse:7.3f} | MAE={mae:7.3f}")
+            print(f" [+] {label:<44}: Dim={dim_val:<4} | R2={r2:6.4f} | RMSE={rmse:7.3f} | MAE={mae:7.3f}")
 
         comp_df = pd.DataFrame(comp_rows)
         comp_df.to_csv(self.output_dir / f"three_paradigm_comparison_{target}.csv", index=False)
@@ -433,7 +454,7 @@ class SoilFeatureSelector:
     # 3. 6-TIER ZAYANI INCREMENTAL ABLATION (12 -> 20 -> 27 -> 34 -> 39 -> 45)
     # -------------------------------------------------------------------------
     def run_zayani_incremental_ablation(self, target: str = 'OC') -> pd.DataFrame:
-        print(f"\n[*] Running 6-Tier Incremental Ablation (12->20->27->34->39->45) for Target: {target}...")
+        print(f"\n[*] Running 6-Tier Incremental Ablation (12->20->27->34->39->45, ExtraTrees 400) for Target: {target}...")
         bands = CATEGORIZED_FEATURES["Sentinel-2 Multispectral Bands (12)"]
         indices = CATEGORIZED_FEATURES["Remote Sensing Spectral Indices (8)"]
         topo = CATEGORIZED_FEATURES["Topographic / Geomorphometric (7)"]
@@ -461,17 +482,13 @@ class SoilFeatureSelector:
         for tier_name, feature_subset in tiers.items():
             preds = np.zeros(len(y_raw))
             for tr_idx, te_idx in kf.split(self.X_raw):
-                X_tr = self.X_raw.iloc[tr_idx][feature_subset]
-                X_te = self.X_raw.iloc[te_idx][feature_subset]
+                X_tr_raw, X_te_raw = self.X_raw.iloc[tr_idx], self.X_raw.iloc[te_idx]
+                X_tr_s, X_te_s = apply_infold_preprocessing(X_tr_raw, X_te_raw, feature_subset)
                 y_tr = np.log1p(y_raw[tr_idx]) if use_log else y_raw[tr_idx]
 
-                pipe = Pipeline([
-                    ('imputer', SimpleImputer(strategy='median')),
-                    ('scaler', StandardScaler()),
-                    ('regressor', ExtraTreesRegressor(**UNIFIED_ET_REG_PARAMS))
-                ])
-                pipe.fit(X_tr, y_tr)
-                p = pipe.predict(X_te)
+                et = ExtraTreesRegressor(**UNIFIED_ET_REG_PARAMS)
+                et.fit(X_tr_s.values, y_tr)
+                p = et.predict(X_te_s.values)
                 if use_log:
                     p = np.clip(np.expm1(p), 0, None)
                 preds[te_idx] = p
@@ -492,7 +509,6 @@ class SoilFeatureSelector:
         ablation_df = pd.DataFrame(results)
         ablation_df.to_csv(self.output_dir / f"zayani_ablation_results_{target}.csv", index=False)
 
-        # Plot 6-Tier Curve
         fig, ax1 = plt.subplots(figsize=(10, 5), dpi=300)
         x_idx = range(len(ablation_df))
         ax1.plot(x_idx, ablation_df['R2_Score'], color='#1f77b4', marker='o', linewidth=2.5, label='CV R²')
@@ -505,8 +521,8 @@ class SoilFeatureSelector:
         ax2.plot(x_idx, ablation_df['RMSE'], color='#d62728', marker='s', linestyle='--', linewidth=2.2, label='RMSE')
         ax2.set_ylabel('RMSE', color='#d62728', fontweight='bold')
 
-        plt.title(f'6-Tier Incremental SCORPAN Ablation (Zero-Leakage 5-Fold CV) — Target: {target}',
-                  fontsize=12, fontweight='bold', pad=14)
+        plt.title(f'6-Tier Incremental SCORPAN Ablation (Zero-Leakage ExtraTrees 400) — Target: {target}',
+                  fontsize=11.5, fontweight='bold', pad=14)
         plt.tight_layout()
         plt.savefig(self.output_dir / f"zayani_ablation_curve_{target}.png")
         plt.close()
@@ -515,16 +531,18 @@ class SoilFeatureSelector:
 
 def main():
     print("=" * 80)
-    print("STARTING ZERO-LEAKAGE FEATURE SELECTION, VIF SCREENING & 6-TIER ABLATION")
+    print("STARTING ZERO-LEAKAGE FEATURE SELECTION (EXTRATREES 400), VIF & 6-TIER ABLATION")
     print("=" * 80)
 
     selector = SoilFeatureSelector()
     selector.load_prepared_data()
 
-    # 1. Multicollinearity Screening (VIF & |r| > 0.85) + Pruning Benchmark
+    # Clean up stale RF importance files if present
+    for old_rf in selector.output_dir.glob("rf_importance*"):
+        old_rf.unlink()
+
     selector.run_multicollinearity_screening()
 
-    # 2. In-Fold Selection + 6-Tier Incremental Ablation across all 4 targets
     master_comp = []
     master_ablation = []
     for target in ['N', 'P', 'K', 'OC']:
@@ -539,7 +557,7 @@ def main():
     ablation_master = pd.concat(master_ablation, ignore_index=True)
     ablation_master.to_csv(selector.output_dir / "zayani_ablation_master_45_features.csv", index=False)
     print("\n" + "=" * 80)
-    print("ALL ZERO-LEAKAGE FEATURE SELECTION, VIF & ABLATION ANALYSES COMPLETE!")
+    print("ALL ZERO-LEAKAGE EXTRATREES FEATURE SELECTION, VIF & ABLATION ANALYSES COMPLETE!")
     print("=" * 80)
 
 

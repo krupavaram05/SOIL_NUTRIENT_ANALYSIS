@@ -6,17 +6,20 @@ MODULE: FEW-SHOT DOMAIN ADAPTATION & SEASONAL CALIBRATION ENGINE
 ================================================================================
 Scientific Protocol:
   Neutralizes inter-annual baseline shift (monsoon rainfall and lab testing changes)
-  using a small anchor batch of local ground-truth soil tests (N=15 to 30) from the target cycle:
+  using a small anchor batch of local ground-truth soil tests (N=25) from the target cycle:
     y_calibrated = y_predicted + Delta_seasonal
   where:
     Delta_seasonal = Mean(y_anchor_actual - y_anchor_predicted)
+
+Evaluates the unified ExtraTreesRegressor (400 trees, depth 16, min_samples_leaf=2,
+max_features=0.65) on 2025-2026 alongside Random Forest comparison, using the
+train-only Tukey extreme fence (Q3 + 3*IQR from D_train 2023-2025).
 ================================================================================
 """
 
 import sys
 from pathlib import Path
 import json
-import joblib
 import numpy as np
 import pandas as pd
 import matplotlib
@@ -33,22 +36,26 @@ if hasattr(sys.stdout, 'reconfigure'):
 
 
 class FewShotCalibrator:
-    def __init__(self, targets=('N', 'P', 'K', 'OC')):
+    def __init__(self, targets=('N', 'P', 'K', 'OC'), pred_suffix: str = 'ExtraTrees'):
         self.targets = list(targets)
+        self.pred_suffix = pred_suffix
         self.calibrations = {}
 
     def fit(self, actual_df: pd.DataFrame, predicted_df: pd.DataFrame):
         """Calibrates seasonal offset (Delta) from anchor samples."""
         for t in self.targets:
             act = actual_df[f"{t}_Actual"].values if f"{t}_Actual" in actual_df.columns else actual_df[t].values
-            pred_col = f"{t}_Pred_Random_Forest" if f"{t}_Pred_Random_Forest" in predicted_df.columns else (
-                f"Predicted_{t}" if f"Predicted_{t}" in predicted_df.columns else t
-            )
+            cand_cols = [
+                f"{t}_Pred_{self.pred_suffix}",
+                f"{t}_Pred_ExtraTrees",
+                f"{t}_Pred_Random_Forest",
+                f"Predicted_{t}",
+                t,
+            ]
+            pred_col = next(c for c in cand_cols if c in predicted_df.columns)
             pred = predicted_df[pred_col].values
 
-            # Pure unbiased seasonal mean shift (Delta)
             delta = float(np.mean(act - pred))
-
             self.calibrations[t] = {
                 'delta': delta,
                 'alpha': 1.0,
@@ -61,8 +68,14 @@ class FewShotCalibrator:
         """Applies calibrated offset to predicted nutrient values."""
         calibrated = predictions_df.copy()
         for t in self.targets:
-            col = f"Predicted_{t}" if f"Predicted_{t}" in calibrated.columns else f"{t}_Pred_Random_Forest"
-            if col in calibrated.columns:
+            cand_cols = [
+                f"{t}_Pred_{self.pred_suffix}",
+                f"{t}_Pred_ExtraTrees",
+                f"{t}_Pred_Random_Forest",
+                f"Predicted_{t}",
+            ]
+            col = next((c for c in cand_cols if c in calibrated.columns), None)
+            if col is not None:
                 delta = self.calibrations[t]['delta']
                 cal_values = calibrated[col] + delta
                 calibrated[f"{t}_Calibrated"] = np.clip(np.round(cal_values, 2), 0, None)
@@ -80,9 +93,12 @@ class FewShotCalibrator:
 def benchmark_calibration_on_2025_2026():
     """
     Demonstrates Few-Shot Domain Adaptation on the 2025-2026 test set:
-    Uses 25 anchor points to calibrate and evaluates on the remaining 913 test points.
+    Uses 25 anchor points to calibrate ExtraTrees (unified primary) & RF comparison
+    and evaluates on the remaining 913 test points.
     """
-    results_dir = Path(__file__).resolve().parent / "results"
+    module_dir = Path(__file__).resolve().parent
+    base_dir = module_dir.parent
+    results_dir = module_dir / "results"
     pred_file = results_dir / "predictions_2025_2026.csv"
     if not pred_file.exists():
         print(f"[!] File not found: {pred_file}")
@@ -92,12 +108,19 @@ def benchmark_calibration_on_2025_2026():
     print("BENCHMARKING FEW-SHOT SEASONAL CALIBRATION ON UNSEEN 2025-2026 CYCLE")
     print("=" * 80)
 
+    # Train-only Tukey extreme fence from D_train (2023-2025)
+    data_dir = base_dir / "02_Satellite_Covariates" / "3_years_sentinal2_images"
+    df23 = pd.read_csv(data_dir / "nellore_sentinel2_scorpan_2023-24.csv")
+    df24 = pd.read_csv(data_dir / "nellore_sentinel2_scorpan_2024-25.csv")
+    n_train_vals = pd.concat([df23['N'], df24['N']], ignore_index=True).dropna().astype(float)
+    q1_tr, q3_tr = np.percentile(n_train_vals, [25, 75])
+    f_train_n = round(float(q3_tr + 3.0 * (q3_tr - q1_tr)), 1)
+
     df = pd.read_csv(pred_file)
-    q1, q3 = np.percentile(df['N_Actual'].dropna(), [25, 75])
-    tukey_fence = round(float(q3 + 3.0 * (q3 - q1)), 1)
-    if (df['N_Actual'] > max(tukey_fence, 560.0)).any():
-        print(f"[Outlier Audit] Capping corrupted N_Actual > {tukey_fence:.1f} kg/ha via Tukey extreme fence.")
-        df['N_Actual'] = df['N_Actual'].clip(0, tukey_fence)
+    if (df['N_Actual'] > f_train_n).any():
+        n_flag = int((df['N_Actual'] > f_train_n).sum())
+        print(f"[Train-Only Outlier Rule] Clipping {n_flag} N_Actual record(s) > D_train Tukey fence ({f_train_n:.1f} kg/ha).")
+        df['N_Actual'] = df['N_Actual'].clip(0, f_train_n)
 
     np.random.seed(42)
     anchor_indices = np.random.choice(df.index, size=25, replace=False)
@@ -106,67 +129,76 @@ def benchmark_calibration_on_2025_2026():
     anchor_df = df.loc[anchor_indices].copy()
     eval_df = df.loc[eval_indices].copy()
 
-    calibrator = FewShotCalibrator(targets=['N', 'P', 'K', 'OC'])
-    calibrator.fit(anchor_df, anchor_df)
-
-    print(f"[+] Calibrated using N = {len(anchor_df)} anchor test samples:")
-    for t, p in calibrator.calibrations.items():
-        print(f"    - {t:<3}: Seasonal Delta = {p['delta']:+7.2f}")
-
-    eval_calibrated = calibrator.transform(eval_df)
-
     results = []
-    for t in ['N', 'P', 'K', 'OC']:
-        act = eval_df[f"{t}_Actual"].values
-        raw_pred = eval_df[f"{t}_Pred_Random_Forest"].values
-        cal_pred = eval_calibrated[f"{t}_Calibrated"].values
+    et_results = []
+    for model_label, suffix in [('ExtraTrees', 'ExtraTrees'), ('Random Forest', 'Random_Forest')]:
+        if f"N_Pred_{suffix}" not in df.columns:
+            continue
 
-        r2_raw = r2_score(act, raw_pred)
-        rmse_raw = np.sqrt(mean_squared_error(act, raw_pred))
-        mae_raw = mean_absolute_error(act, raw_pred)
+        calibrator = FewShotCalibrator(targets=['N', 'P', 'K', 'OC'], pred_suffix=suffix)
+        calibrator.fit(anchor_df, anchor_df)
 
-        r2_cal = r2_score(act, cal_pred)
-        rmse_cal = np.sqrt(mean_squared_error(act, cal_pred))
-        mae_cal = mean_absolute_error(act, cal_pred)
-        r_val, _ = pearsonr(act, cal_pred)
+        print(f"\n[+] {model_label} calibrated using N = {len(anchor_df)} anchor test samples:")
+        for t, p in calibrator.calibrations.items():
+            print(f"    - {t:<3}: Seasonal Delta = {p['delta']:+7.2f}")
 
-        results.append({
-            'Target': t,
-            'Raw_R2': round(r2_raw, 4),
-            'Calibrated_R2': round(r2_cal, 4),
-            'Raw_RMSE': round(rmse_raw, 2),
-            'Calibrated_RMSE': round(rmse_cal, 2),
-            'RMSE_Reduction_%': round((rmse_raw - rmse_cal) / rmse_raw * 100, 1),
-            'Raw_MAE': round(mae_raw, 2),
-            'Calibrated_MAE': round(mae_cal, 2),
-            'Pearson_r': round(r_val, 4)
-        })
+        eval_calibrated = calibrator.transform(eval_df)
 
-        print(f"\n[★ IMPACT] Target: {t}")
-        print(f"    Raw Predictor       : R2 = {r2_raw:6.4f} | RMSE = {rmse_raw:7.2f} | MAE = {mae_raw:6.2f}")
-        print(f"    Calibrated Predictor: R2 = {r2_cal:6.4f} | RMSE = {rmse_cal:7.2f} | MAE = {mae_cal:6.2f} (RMSE reduced by {results[-1]['RMSE_Reduction_%']}%)")
+        for t in ['N', 'P', 'K', 'OC']:
+            act = eval_df[f"{t}_Actual"].values
+            raw_pred = eval_df[f"{t}_Pred_{suffix}"].values
+            cal_pred = eval_calibrated[f"{t}_Calibrated"].values
+
+            r2_raw = r2_score(act, raw_pred)
+            rmse_raw = np.sqrt(mean_squared_error(act, raw_pred))
+            mae_raw = mean_absolute_error(act, raw_pred)
+
+            r2_cal = r2_score(act, cal_pred)
+            rmse_cal = np.sqrt(mean_squared_error(act, cal_pred))
+            mae_cal = mean_absolute_error(act, cal_pred)
+            r_val, _ = pearsonr(act, cal_pred)
+
+            row = {
+                'Model': model_label,
+                'Target': t,
+                'Seasonal_Delta': round(calibrator.calibrations[t]['delta'], 4),
+                'Raw_R2': round(r2_raw, 4),
+                'Calibrated_R2': round(r2_cal, 4),
+                'Raw_RMSE': round(rmse_raw, 2),
+                'Calibrated_RMSE': round(rmse_cal, 2),
+                'RMSE_Reduction_%': round((rmse_raw - rmse_cal) / rmse_raw * 100, 1),
+                'Raw_MAE': round(mae_raw, 2),
+                'Calibrated_MAE': round(mae_cal, 2),
+                'Pearson_r': round(r_val, 4)
+            }
+            results.append(row)
+            if model_label == 'ExtraTrees':
+                et_results.append(row)
+
+            print(f" [{model_label}] {t:<3}: Raw RMSE={rmse_raw:7.2f} -> Calibrated RMSE={rmse_cal:7.2f} (Reduced by {row['RMSE_Reduction_%']}%)")
 
     res_df = pd.DataFrame(results)
     out_csv = results_dir / "few_shot_calibration_metrics.csv"
     res_df.to_csv(out_csv, index=False)
     print(f"\n[+] Saved Calibration Impact Metrics: {out_csv}")
 
-    # Plot Comparison Bar Chart
+    # Plot Comparison Bar Chart for Unified ExtraTrees
+    plot_data = et_results if et_results else results[:4]
     fig, ax = plt.subplots(figsize=(9, 5), dpi=300)
-    x = np.arange(len(results))
+    x = np.arange(len(plot_data))
     width = 0.35
 
-    ax.bar(x - width/2, [r['Raw_RMSE'] for r in results], width, label='Raw Multi-Year Prediction (Uncalibrated)',
+    ax.bar(x - width/2, [r['Raw_RMSE'] for r in plot_data], width, label='Raw ExtraTrees Prediction (Uncalibrated)',
            color='#d62728', alpha=0.85, edgecolor='#333333')
-    ax.bar(x + width/2, [r['Calibrated_RMSE'] for r in results], width, label='With Few-Shot Seasonal Calibration (N=25)',
+    ax.bar(x + width/2, [r['Calibrated_RMSE'] for r in plot_data], width, label='With Few-Shot Seasonal Calibration (N=25)',
            color='#2ca02c', alpha=0.85, edgecolor='#333333')
 
     ax.set_xticks(x)
-    ax.set_xticklabels([r['Target'] for r in results], fontsize=11, fontweight='bold')
+    ax.set_xticklabels([r['Target'] for r in plot_data], fontsize=11, fontweight='bold')
     ax.set_ylabel('Root Mean Squared Error (RMSE)', fontsize=11, fontweight='bold')
-    ax.set_title('Impact of Few-Shot Domain Adaptation on Out-of-Time Soil Forecasting\n'
+    ax.set_title('Impact of Few-Shot Domain Adaptation on Out-of-Time Forecasting (ExtraTrees)\n'
                  'Evaluating on Unseen 2025–2026 Cycle (913 independent test farms across Nellore)',
-                 fontsize=12, fontweight='bold', pad=12)
+                 fontsize=11.5, fontweight='bold', pad=12)
     ax.legend(frameon=True, fontsize=10)
     ax.grid(axis='y', linestyle='--', alpha=0.5)
 

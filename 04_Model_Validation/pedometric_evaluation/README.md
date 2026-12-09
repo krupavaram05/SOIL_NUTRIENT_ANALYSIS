@@ -1,5 +1,5 @@
 # Pedometric & Regression Evaluation Suite
-### AgriCare: Digital Soil Nutrient Mapping (MBU Final Year Project)
+### Digital Soil Nutrient Mapping (MBU Final Year Project)
 **Location:** `04_Model_Validation/pedometric_evaluation/`
 
 This module provides a rigorous, standardized, 5-tier evaluation framework specifically tailored for **Digital Soil Mapping (DSM)** and **Soil Spectroscopy / SCORPAN modeling**.

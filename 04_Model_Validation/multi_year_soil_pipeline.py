@@ -30,6 +30,7 @@ from sklearn.linear_model import RidgeCV, ElasticNetCV
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.preprocessing import StandardScaler
 from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
 from sklearn.model_selection import KFold, cross_val_predict
 from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error
 from scipy.stats import pearsonr
@@ -37,33 +38,35 @@ from scipy.stats import pearsonr
 MODULE_DIR = Path(__file__).resolve().parent
 BASE_DIR = MODULE_DIR.parent
 sys.path.append(str(BASE_DIR / "05_Production_Models"))
-from train_dual_head_models import UNIFIED_ET_REG_PARAMS
+from train_dual_head_models import UNIFIED_ET_REG_PARAMS, ScorpanSpatialPolynomialTransformer
 
 
-def clean_extreme_n_outliers(df: pd.DataFrame, col: str = 'N', id_col: str = 'Feature_ID',
-                             village_col: str = 'Village') -> pd.Series:
+def compute_train_tukey_fence(y_train_series: pd.Series, target_name: str = 'N') -> float:
     """
-    Transparent data-cleaning rule for corrupted SHC Nitrogen entries:
-    Computes Tukey extreme upper fence (Q3 + 3*IQR) and enforces ICAR domain ceiling (560 kg/ha).
-    Records exceeding max(Q3 + 3*IQR, 560.0) are logged and winsorized to the Tukey fence.
+    Computes Tukey's extreme upper fence F = Q3 + 3*IQR STRICTLY from historical training data D_train
+    (zero peeking at target test quantiles).
     """
-    vals = df[col].copy().astype(float)
-    q1, q3 = np.percentile(vals.dropna(), [25, 75])
+    vals = y_train_series.dropna().astype(float)
+    q1, q3 = np.percentile(vals, [25, 75])
     iqr = q3 - q1
-    tukey_fence = round(float(q3 + 3.0 * iqr), 1)
-    domain_ceiling = 560.0
-    flag_threshold = max(tukey_fence, domain_ceiling)
-    outlier_mask = vals > flag_threshold
+    f_upper = round(float(q3 + 3.0 * iqr), 1)
+    print(f"    [Train-Only Outlier Rule | {target_name}] D_train N={len(vals)}: Q1={q1:.1f}, Q3={q3:.1f}, "
+          f"IQR={iqr:.1f} -> F = Q3 + 3*IQR = {f_upper:.1f}")
+    return f_upper
+
+
+def apply_train_tukey_fence(df_test: pd.DataFrame, f_upper: float, col: str = 'N',
+                            id_col: str = 'Feature_ID', village_col: str = 'Village') -> pd.Series:
+    """Applies pre-computed train-only Tukey extreme fence F to D_test and logs every flagged record."""
+    vals = df_test[col].copy().astype(float)
+    outlier_mask = vals > f_upper
     if outlier_mask.any():
-        print(f"    [Outlier Audit] Col '{col}': Q1={q1:.1f}, Q3={q3:.1f}, IQR={iqr:.1f}, "
-              f"Tukey extreme fence (Q3+3*IQR)={tukey_fence:.1f} kg/ha, ICAR High ceiling={domain_ceiling:.1f} kg/ha.")
-        for idx in df.index[outlier_mask]:
-            fid = df.loc[idx, id_col] if id_col in df.columns else idx
-            vil = df.loc[idx, village_col] if village_col in df.columns else "N/A"
-            raw_v = vals.loc[idx]
-            print(f"    [Outlier Audit] Flagged & winsorized row {idx} (ID={fid}, Village={vil}): "
-                  f"{raw_v:.1f} -> {tukey_fence:.1f} kg/ha")
-        vals = vals.clip(lower=0.0, upper=tukey_fence)
+        print(f"    [Outlier Audit | D_test] Flagging {int(outlier_mask.sum())} record(s) > F_train ({f_upper:.1f} kg/ha):")
+        for idx in df_test.index[outlier_mask]:
+            fid = df_test.loc[idx, id_col] if id_col in df_test.columns else idx
+            vil = df_test.loc[idx, village_col] if village_col in df_test.columns else "N/A"
+            print(f"      - Row {idx} (ID={fid}, Village={vil}): {vals.loc[idx]:.1f} -> {f_upper:.1f} kg/ha")
+        vals = vals.clip(lower=0.0, upper=f_upper)
     return vals
 
 
@@ -196,38 +199,46 @@ class MultiYearSoilPipeline:
             res['Aspect_Cos'] = np.cos(rad)
             res.drop(columns=['Aspect_deg'], inplace=True)
 
+        # 5. Physical Domain Interactions available in 3-year mutual columns
+        if all(c in res.columns for c in ['Clay_Fraction_g_kg', 'Soil_Moisture_0_7cm']):
+            res['Clay_x_Moisture'] = res['Clay_Fraction_g_kg'] * res['Soil_Moisture_0_7cm']
+        if all(c in res.columns for c in ['BSI', 'NDVI']):
+            res['BSI_div_NDVI'] = res['BSI'] / (np.abs(res['NDVI']) + 0.05)
+
         return res
 
     def prepare_matrices(self):
         """
-        Executes feature engineering on train and test sets, then fits StandardScaler
-        strictly on the training data to prevent temporal data leakage.
+        Executes non-spatial domain feature engineering on train and test sets, preserves raw
+        DataFrames for fold-level zero-leakage CV, and fits spatial centering + imputer + scaler
+        strictly on full D_train (2023-2025) for out-of-time 2025-2026 forecasting.
         """
         print("\n" + "=" * 70)
         print("STEP 2: FEATURE ENGINEERING & STRICT TEMPORAL PREPROCESSING")
         print("=" * 70)
 
-        # Apply feature engineering
-        print("[*] Computing spectral indices (BSI, Clay Ratio, OC Index) & circular aspect...")
+        print("[*] Computing spectral indices, circular aspect & physical interactions...")
         self.train_df = self.engineer_domain_features(self.train_df)
         self.test_df = self.engineer_domain_features(self.test_df)
 
         metadata_and_targets = ['Village', 'Feature_ID', 'Cycle_Year'] + self.targets
-        feature_cols = [c for c in self.train_df.columns if c not in metadata_and_targets]
-        self.feature_names = sorted(feature_cols)
+        self.base_feature_names = sorted([c for c in self.train_df.columns if c not in metadata_and_targets])
+        self.feature_names = self.base_feature_names + ['Spatial_Lat2', 'Spatial_Lon2', 'Spatial_Lat_Lon']
 
-        print(f"[+] Total Engineered Features: {len(self.feature_names)}")
-        print(f"    {self.feature_names}")
+        print(f"[+] Total Mutual Multi-Year SCORPAN Features (with train-centered spatial polynomials): {len(self.feature_names)}")
 
-        X_train_raw = self.train_df[self.feature_names].values
-        X_test_raw = self.test_df[self.feature_names].values
+        self.X_train_raw_df = self.train_df[self.base_feature_names].copy()
+        self.X_test_raw_df = self.test_df[self.base_feature_names].copy()
 
-        # 1. Median Imputer fitted strictly on training data
+        # Fit Spatial Centering, Imputer & StandardScaler strictly on D_train (2023-2025)
+        self.spatial_transformer = ScorpanSpatialPolynomialTransformer(self.feature_names)
+        X_train_45_like = self.spatial_transformer.fit_transform(self.X_train_raw_df)
+        X_test_45_like = self.spatial_transformer.transform(self.X_test_raw_df)
+
         self.imputer = SimpleImputer(strategy='median')
-        X_train_imp = self.imputer.fit_transform(X_train_raw)
-        X_test_imp = self.imputer.transform(X_test_raw)
+        X_train_imp = self.imputer.fit_transform(X_train_45_like)
+        X_test_imp = self.imputer.transform(X_test_45_like)
 
-        # 2. StandardScaler fitted strictly on training data
         self.scaler = StandardScaler()
         self.X_train = self.scaler.fit_transform(X_train_imp)
         self.X_test = self.scaler.transform(X_test_imp)
@@ -235,16 +246,17 @@ class MultiYearSoilPipeline:
         self.y_train = self.train_df[self.targets].copy()
         self.y_test = self.test_df[self.targets].copy()
 
-        print(f"[+] Scaled X_train shape: {self.X_train.shape} (Zero temporal leakage)")
-        print(f"[+] Scaled X_test shape : {self.X_test.shape}")
+        print(f"[+] D_train Spatial Origin: ({self.spatial_transformer.lat_mean_:.5f} N, {self.spatial_transformer.lon_mean_:.5f} E)")
+        print(f"[+] Scaled X_train shape  : {self.X_train.shape} (Zero temporal leakage)")
+        print(f"[+] Scaled X_test shape   : {self.X_test.shape}")
 
     def run_historical_cross_validation(self) -> pd.DataFrame:
         """
-        Runs 5-Fold Cross-Validation on the 2-Year Historical Training Set (2023-2025)
-        to calibrate and benchmark Random Forest, Ridge, and PLSR.
+        Runs zero-leakage 5-Fold Cross-Validation on D_train (2023-2025) with in-fold spatial
+        centering, imputation, and scaling to benchmark ExtraTrees (400 trees), RF, Ridge, and PLSR.
         """
         print("\n" + "=" * 70)
-        print("STEP 3: 5-FOLD CROSS-VALIDATION ON HISTORICAL TRAINING SET (2023-2025)")
+        print("STEP 3: ZERO-LEAKAGE 5-FOLD CV ON HISTORICAL TRAINING SET (2023-2025)")
         print("=" * 70)
 
         kf = KFold(n_splits=5, shuffle=True, random_state=42)
@@ -252,7 +264,6 @@ class MultiYearSoilPipeline:
 
         for target in self.targets:
             y_raw = self.y_train[target].values
-            # Handle skewness for P and K
             use_log = target in ['P', 'K']
             y_fit = np.log1p(y_raw) if use_log else y_raw
 
@@ -260,11 +271,19 @@ class MultiYearSoilPipeline:
                 'ExtraTrees': ExtraTreesRegressor(**UNIFIED_ET_REG_PARAMS),
                 'Random Forest': RandomForestRegressor(n_estimators=350, max_depth=12, random_state=42, n_jobs=-1),
                 'Ridge': RidgeCV(alphas=np.logspace(-3, 3, 20), cv=3),
-                'PLSR': PLSRegression(n_components=min(8, self.X_train.shape[1]))
+                'PLSR': PLSRegression(n_components=min(8, len(self.feature_names)))
             }
 
             for model_name, model in models.items():
-                y_pred_cv = cross_val_predict(model, self.X_train, y_fit, cv=kf)
+                pipe = Pipeline([
+                    ('spatial_poly', ScorpanSpatialPolynomialTransformer(self.feature_names)),
+                    ('imputer', SimpleImputer(strategy='median')),
+                    ('scaler', StandardScaler()),
+                    ('model', model),
+                ])
+                y_pred_cv = cross_val_predict(pipe, self.X_train_raw_df, y_fit, cv=kf)
+                if model_name == 'PLSR' and y_pred_cv.ndim > 1:
+                    y_pred_cv = y_pred_cv.ravel()
                 if use_log:
                     y_pred_cv = np.expm1(y_pred_cv)
                     y_pred_cv = np.clip(y_pred_cv, 0, None)
@@ -306,10 +325,11 @@ class MultiYearSoilPipeline:
         trained_models = {}
 
         self.y_test_clean = self.y_test.copy()
+        f_train_n = compute_train_tukey_fence(self.y_train['N'], target_name='N')
         for target in self.targets:
             y_train_raw = self.y_train[target].values
             if target == 'N':
-                y_test_raw = clean_extreme_n_outliers(self.test_df, col='N').values
+                y_test_raw = apply_train_tukey_fence(self.test_df, f_train_n, col='N').values
                 self.y_test_clean[target] = y_test_raw
             else:
                 y_test_raw = self.y_test[target].values.copy()
@@ -362,7 +382,7 @@ class MultiYearSoilPipeline:
                     'RPD': round(rpd, 3)
                 })
 
-                if model_name == 'Random Forest':
+                if model_name == 'ExtraTrees':
                     trained_models[target] = (model, y_pred)
 
                 print(f" [* FORECAST] {target:<3} | {model_name:<14} -> R2 = {r2:6.4f} | Pearson r = {r_val:6.4f} | RMSE = {rmse:8.3f} | RPD = {rpd:5.2f}")
@@ -467,21 +487,21 @@ class MultiYearSoilPipeline:
         Plots a grouped bar chart comparing Historical CV R² vs Temporal Forecast R²
         across all 4 nutrients.
         """
-        rf_cv = cv_df[cv_df['Model'] == 'Random Forest'].set_index('Target')['R2_Score']
-        rf_test = test_df[test_df['Model'] == 'Random Forest'].set_index('Target')['R2_Score']
+        et_cv = cv_df[cv_df['Model'] == 'ExtraTrees'].set_index('Target')['R2_Score']
+        et_test = test_df[test_df['Model'] == 'ExtraTrees'].set_index('Target')['R2_Score']
 
         fig, ax = plt.subplots(figsize=(9, 5), dpi=300)
         x = np.arange(len(self.targets))
         width = 0.35
 
-        bar1 = ax.bar(x - width/2, [rf_cv[t] for t in self.targets], width, label='Historical 5-Fold CV (2023–2025)',
+        bar1 = ax.bar(x - width/2, [et_cv[t] for t in self.targets], width, label='Historical 5-Fold CV (2023–2025)',
                       color='#2b5c8f', edgecolor='#333333', linewidth=0.8, alpha=0.85)
-        bar2 = ax.bar(x + width/2, [rf_test[t] for t in self.targets], width, label='Temporal Out-of-Time Test (2025–2026)',
+        bar2 = ax.bar(x + width/2, [et_test[t] for t in self.targets], width, label='Temporal Out-of-Time Test (2025–2026)',
                       color='#2ca02c', edgecolor='#333333', linewidth=0.8, alpha=0.85)
 
         ax.set_xlabel('Soil Nutrient Target', fontsize=11, fontweight='bold')
         ax.set_ylabel('Coefficient of Determination ($R^2$)', fontsize=11, fontweight='bold')
-        ax.set_title('Cross-Cycle Model Generalization Benchmark (Random Forest)\n'
+        ax.set_title('Cross-Cycle Model Generalization Benchmark (ExtraTreesRegressor, 400 Trees)\n'
                      'Calibrated on 2023–2025 (~1,900 points) vs. Forecasted 2025–2026 (~938 points)',
                      fontsize=12, fontweight='bold', pad=14)
         ax.set_xticks(x)

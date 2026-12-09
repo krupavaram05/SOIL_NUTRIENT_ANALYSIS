@@ -1,5 +1,5 @@
-Target,Unit,Seasonal_Delta,Calibration_Samples_20pct,Test_Samples,90%_Nominal_%,90%_Raw_QRF_PICP_%,90%_Raw_QRF_MPIW,90%_CQR_Offset,90%_CQR_Calibrated_PICP_%,90%_CQR_Calibrated_MPIW,95%_Nominal_%,95%_Raw_QRF_PICP_%,95%_Raw_QRF_MPIW,95%_CQR_Offset,95%_CQR_Calibrated_PICP_%,95%_CQR_Calibrated_MPIW
-N,kg/ha,17.075,182,731,90.0,69.49,184.029,59.2006,94.94,295.218,95.0,75.92,219.865,46.2833,95.35,307.596
-P,kg/ha,1.145,182,731,90.0,91.66,138.343,0.6446,94.53,139.632,95.0,92.75,156.994,0.6446,96.03,158.283
-K,kg/ha,110.945,182,731,90.0,54.04,442.491,126.9376,93.16,696.266,95.0,59.1,528.587,127.7656,98.36,783.739
-OC,%,-0.254,182,731,90.0,96.31,0.933,-0.0553,93.3,0.822,95.0,98.08,1.152,-0.0066,97.95,1.138
+Target,Unit,Base_Learner,CQR_Calibration_Source,Seasonal_Delta,Historical_OOF_Calib_Samples,Test_Samples,90%_Nominal_%,90%_Raw_ET_PICP_%,90%_Raw_ET_MPIW,90%_CQR_Offset,90%_CQR_Calibrated_PICP_%,90%_CQR_Calibrated_MPIW,95%_Nominal_%,95%_Raw_ET_PICP_%,95%_Raw_ET_MPIW,95%_CQR_Offset,95%_CQR_Calibrated_PICP_%,95%_CQR_Calibrated_MPIW,Advisory_Note
+N,kg/ha,"ExtraTreesRegressor (400 trees, depth=16)",Historical Cross-Cycle OOF (2023-25),3.645,1850,913,90.0,63.86,166.271,20.1845,76.23,206.64,95.0,73.27,195.606,27.8861,84.99,251.37,Standard uncertainty bounds
+P,kg/ha,"ExtraTreesRegressor (400 trees, depth=16)",Historical Cross-Cycle OOF (2023-25),-5.41,1850,913,90.0,98.69,140.907,47.9082,99.67,188.838,95.0,99.56,152.153,58.6979,99.67,210.851,Standard uncertainty bounds
+K,kg/ha,"ExtraTreesRegressor (400 trees, depth=16)",Historical Cross-Cycle OOF (2023-25),112.702,1850,913,90.0,44.91,370.115,53.1916,63.31,476.498,95.0,51.48,432.52,62.4194,73.82,557.358,Standard uncertainty bounds
+OC,%,"ExtraTreesRegressor (400 trees, depth=16)",Historical Cross-Cycle OOF (2023-25),-0.188,1850,913,90.0,94.96,0.885,0.0875,96.93,0.984,95.0,96.93,1.028,0.1013,98.25,1.131,Standard uncertainty bounds

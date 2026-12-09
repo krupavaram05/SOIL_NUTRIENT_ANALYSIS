@@ -1,5 +1,5 @@
 R2,RMSE,MAE,RPIQ,RPD,CCC,Bias_MBE,NRMSE_Range_%,NRMSE_Mean_%,RMSLE,Adjusted_R2,MAPE_%,NSE,KGE,Evaluation_Scope,Model,Target,Unit,Sample_Count,Feature_Count
-0.5962,49.805,35.647,2.51,1.575,0.7377,0.204,11.75,36.53,0.5472,0.5752,61.37,0.5962,0.6506,"Production 5-Fold CV (45 Features, 909 pts)",ExtraTreesRegressor (Production),N,kg/ha,909,45
-0.2935,27.091,10.866,0.709,1.19,0.4541,-5.063,4.99,108.99,0.703,0.2567,89.76,0.2935,0.321,"Production 5-Fold CV (45 Features, 909 pts)",ExtraTreesRegressor (Production),P,kg/ha,909,45
-0.6877,94.913,56.258,2.59,1.79,0.8123,-20.875,14.97,42.07,0.4745,0.6714,39.22,0.6877,0.7311,"Production 5-Fold CV (45 Features, 909 pts)",ExtraTreesRegressor (Production),K,kg/ha,909,45
-0.2968,0.191,0.11,1.202,1.193,0.4849,0.002,6.42,58.35,0.1222,0.2602,56.93,0.2968,0.3991,"Production 5-Fold CV (45 Features, 909 pts)",ExtraTreesRegressor (Production),OC,%,909,45
+0.5978,49.711,35.59,2.515,1.578,0.7385,0.198,11.73,36.46,0.5465,0.5768,61.35,0.5978,0.6507,"Production 5-Fold CV (45 Features, 909 pts)",ExtraTreesRegressor (Production),N,kg/ha,909,45
+0.2958,27.047,10.832,0.71,1.192,0.4568,-5.059,4.98,108.81,0.7015,0.2591,89.11,0.2958,0.3239,"Production 5-Fold CV (45 Features, 909 pts)",ExtraTreesRegressor (Production),P,kg/ha,909,45
+0.6863,95.121,56.454,2.584,1.787,0.8114,-20.911,15.0,42.16,0.478,0.67,39.72,0.6863,0.7301,"Production 5-Fold CV (45 Features, 909 pts)",ExtraTreesRegressor (Production),K,kg/ha,909,45
+0.2936,0.192,0.11,1.199,1.19,0.4846,0.002,6.44,58.49,0.1225,0.2567,57.38,0.2936,0.4002,"Production 5-Fold CV (45 Features, 909 pts)",ExtraTreesRegressor (Production),OC,%,909,45

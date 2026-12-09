@@ -137,10 +137,13 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     if 'BSI_div_NDVI' not in res.columns and all(c in res.columns for c in ['BSI', 'NDVI']):
         res['BSI_div_NDVI'] = res['BSI'] / (np.abs(res['NDVI']) + 0.05)
 
-    # Spatial Trend Geomorphometry
+    # Spatial Trend Geomorphometry (using fitted training-set centroid from model_metadata.json)
     if 'Spatial_Lat2' not in res.columns and all(c in res.columns for c in ['Latitude', 'Longitude']):
-        lat_c = res['Latitude'] - 14.6642
-        lon_c = res['Longitude'] - 79.7775
+        origin = META.get("spatial_centering_origin", {})
+        lat0 = float(origin.get("lat_mean", np.nanmean(res['Latitude'].values)))
+        lon0 = float(origin.get("lon_mean", np.nanmean(res['Longitude'].values)))
+        lat_c = res['Latitude'] - lat0
+        lon_c = res['Longitude'] - lon0
         res['Spatial_Lat2'] = lat_c ** 2
         res['Spatial_Lon2'] = lon_c ** 2
         res['Spatial_Lat_Lon'] = lat_c * lon_c

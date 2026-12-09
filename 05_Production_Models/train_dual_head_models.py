@@ -19,6 +19,7 @@ import json
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.ensemble import ExtraTreesRegressor, ExtraTreesClassifier
 from sklearn.preprocessing import StandardScaler
 from sklearn.impute import SimpleImputer
@@ -85,12 +86,43 @@ ALL_MODEL_FEATURES = []
 for feats in CATEGORIZED_FEATURES.values():
     ALL_MODEL_FEATURES.extend(feats)
 
+# 42 features prior to training-fold spatial polynomial centering
+BASE_42_NO_POLY_FEATURES = [
+    f for f in ALL_MODEL_FEATURES
+    if f not in CATEGORIZED_FEATURES["Spatial Trend Geomorphometry (3)"]
+]
+
 # Base 39 features expected in raw user inputs
 BASE_39_FEATURES = [
     f for f in ALL_MODEL_FEATURES 
     if f not in CATEGORIZED_FEATURES["Physical Domain Interactions (3)"] 
     and f not in CATEGORIZED_FEATURES["Spatial Trend Geomorphometry (3)"]
 ]
+
+
+class ScorpanSpatialPolynomialTransformer(BaseEstimator, TransformerMixin):
+    """
+    Computes centered 2nd-order spatial trend polynomials (Spatial_Lat2, Spatial_Lon2, Spatial_Lat_Lon)
+    using the geographic centroid (lat_mean_, lon_mean_) fitted STRICTLY on training fold data
+    to prevent any spatial centering data leakage across CV folds.
+    """
+    def __init__(self, feature_order=None):
+        self.feature_order = feature_order if feature_order is not None else list(ALL_MODEL_FEATURES)
+
+    def fit(self, X, y=None):
+        df_x = X if isinstance(X, pd.DataFrame) else pd.DataFrame(X)
+        self.lat_mean_ = float(np.nanmean(df_x['Latitude'].values))
+        self.lon_mean_ = float(np.nanmean(df_x['Longitude'].values))
+        return self
+
+    def transform(self, X):
+        df_x = X.copy() if isinstance(X, pd.DataFrame) else pd.DataFrame(X).copy()
+        lat_c = df_x['Latitude'].values - self.lat_mean_
+        lon_c = df_x['Longitude'].values - self.lon_mean_
+        df_x['Spatial_Lat2'] = lat_c ** 2
+        df_x['Spatial_Lon2'] = lon_c ** 2
+        df_x['Spatial_Lat_Lon'] = lat_c * lon_c
+        return df_x[self.feature_order].values
 
 # ICAR Fertility Class Definitions (0: Low, 1: Medium, 2: High)
 ICAR_CLASS_LABELS = {0: 'Low', 1: 'Medium', 2: 'High'}
@@ -108,8 +140,9 @@ def get_icar_class(nutrient: str, val):
     return np.zeros_like(val, dtype=int)
 
 
-def engineer_raw_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Computes spectral indices, aspect sin/cos, domain interactions, and spatial trend terms."""
+def engineer_raw_features(df: pd.DataFrame, lat_origin: float = None, lon_origin: float = None,
+                          include_spatial_poly: bool = True) -> pd.DataFrame:
+    """Computes spectral indices, aspect sin/cos, domain interactions, and (optionally) centered spatial trend terms."""
     res = df.copy()
     eps = 1e-6
     if 'BSI' not in res.columns and all(b in res.columns for b in ['B11', 'B4', 'B8', 'B2']):
@@ -132,13 +165,16 @@ def engineer_raw_features(df: pd.DataFrame) -> pd.DataFrame:
     if 'BSI_div_NDVI' not in res.columns and all(c in res.columns for c in ['BSI', 'NDVI']):
         res['BSI_div_NDVI'] = res['BSI'] / (np.abs(res['NDVI']) + 0.05)
 
-    # Spatial Trend Geomorphometry (Centered on SPSR Nellore centroid: 14.6642° N, 79.7775° E)
-    if 'Spatial_Lat2' not in res.columns and all(c in res.columns for c in ['Latitude', 'Longitude']):
-        lat_c = res['Latitude'] - 14.6642
-        lon_c = res['Longitude'] - 79.7775
-        res['Spatial_Lat2'] = lat_c ** 2
-        res['Spatial_Lon2'] = lon_c ** 2
-        res['Spatial_Lat_Lon'] = lat_c * lon_c
+    # Spatial Trend Geomorphometry (strictly centered using training-set origin when provided)
+    if include_spatial_poly and all(c in res.columns for c in ['Latitude', 'Longitude']):
+        lat0 = float(lat_origin) if lat_origin is not None else float(np.nanmean(res['Latitude'].values))
+        lon0 = float(lon_origin) if lon_origin is not None else float(np.nanmean(res['Longitude'].values))
+        if 'Spatial_Lat2' not in res.columns or lat_origin is not None:
+            lat_c = res['Latitude'] - lat0
+            lon_c = res['Longitude'] - lon0
+            res['Spatial_Lat2'] = lat_c ** 2
+            res['Spatial_Lon2'] = lon_c ** 2
+            res['Spatial_Lat_Lon'] = lat_c * lon_c
 
     return res
 
@@ -157,25 +193,31 @@ def main():
     df_raw = pd.read_csv(data_file)
     print(f"[+] Loaded {len(df_raw)} samples.")
 
-    # 1. Feature Engineering
-    df_proc = engineer_raw_features(df_raw)
+    # 1. Feature Engineering (compute non-spatial base + interactions; spatial polynomials centered strictly in-fold)
+    df_proc = engineer_raw_features(df_raw, include_spatial_poly=False)
     
-    missing = [f for f in ALL_MODEL_FEATURES if f not in df_proc.columns]
+    missing = [f for f in BASE_42_NO_POLY_FEATURES if f not in df_proc.columns]
     if missing:
         raise ValueError(f"Missing required features: {missing}")
 
-    X_raw = df_proc[ALL_MODEL_FEATURES].copy()
+    X_base_no_poly = df_proc[BASE_42_NO_POLY_FEATURES].copy()
     targets = ['N', 'P', 'K', 'OC']
     y = df_proc[targets].copy()
 
-    print(f"[+] Confirmed all {len(ALL_MODEL_FEATURES)} features present across {len(X_raw)} sample points.")
+    print(f"[+] Confirmed all {len(ALL_MODEL_FEATURES)} features (with in-fold spatial centering) across {len(X_base_no_poly)} sample points.")
     for cat, flist in CATEGORIZED_FEATURES.items():
         print(f"    - {cat:<40}: {len(flist)} features")
 
-    # 2. Fit and Export SimpleImputer & StandardScaler
-    print(f"\n[*] Fitting and Exporting StandardScaler & Imputer on {len(ALL_MODEL_FEATURES)} features...")
+    # 2. Fit Full-Dataset Production Spatial Origin, SimpleImputer & StandardScaler (ONLY after CV splits are defined cleanly)
+    prod_spatial_transformer = ScorpanSpatialPolynomialTransformer(ALL_MODEL_FEATURES)
+    X_full_45 = prod_spatial_transformer.fit_transform(X_base_no_poly)
+    prod_lat_origin = prod_spatial_transformer.lat_mean_
+    prod_lon_origin = prod_spatial_transformer.lon_mean_
+    print(f"\n[*] Production Spatial Centering Origin (fitted on N={len(X_base_no_poly)}): ({prod_lat_origin:.6f} N, {prod_lon_origin:.6f} E)")
+
+    print(f"[*] Fitting and Exporting StandardScaler & Imputer on {len(ALL_MODEL_FEATURES)} features...")
     imputer = SimpleImputer(strategy='median')
-    X_imp = imputer.fit_transform(X_raw)
+    X_imp = imputer.fit_transform(X_full_45)
 
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(X_imp)
@@ -185,12 +227,13 @@ def main():
     print(f"[+] Saved imputer: {model_dir / 'imputer.joblib'}")
     print(f"[+] Saved scaler : {model_dir / 'scaler.joblib'}")
 
-    # 3. 5-Fold Cross-Validation on Both Heads (with In-Fold Hyperparameter Grid Search Logging)
+    # 3. 5-Fold Cross-Validation on Both Heads (Strict In-Fold Spatial Centering + GridSearchCV Logging)
     print("\n" + "=" * 80)
-    print("EVALUATING 5-FOLD CROSS-VALIDATION (UNIFIED DUAL-HEAD EXTRA-TREES + IN-FOLD GRID LOG)")
+    print("EVALUATING 5-FOLD CROSS-VALIDATION (IN-FOLD SPATIAL CENTERING + UNIFIED ET + GRID LOG)")
     print("=" * 80)
 
     kf = KFold(n_splits=5, shuffle=True, random_state=42)
+    inner_cv = KFold(n_splits=3, shuffle=True, random_state=42)
     cv_records = []
     master_records = []
     pedometric_cv_records = []
@@ -218,51 +261,57 @@ def main():
         y_fit = np.log1p(y_raw) if use_log else y_raw
         y_cat = get_icar_class(t, y_raw)
 
-        # In-fold nested GridSearchCV logging (strictly on outer training folds)
-        for fold_idx, (tr_idx, val_idx) in enumerate(kf.split(X_raw), start=1):
-            X_tr_fold = X_raw.iloc[tr_idx]
+        # In-fold nested GridSearchCV logging (strictly on outer training folds via 3-Fold Random Shuffled Inner CV)
+        for fold_idx, (tr_idx, val_idx) in enumerate(kf.split(X_base_no_poly), start=1):
+            X_tr_fold = X_base_no_poly.iloc[tr_idx]
             y_tr_fit = y_fit[tr_idx]
             y_tr_cat = y_cat[tr_idx]
 
             gs_reg_pipe = Pipeline([
+                ('spatial_poly', ScorpanSpatialPolynomialTransformer(ALL_MODEL_FEATURES)),
                 ('imputer', SimpleImputer(strategy='median')),
                 ('scaler', StandardScaler()),
                 ('regressor', ExtraTreesRegressor(min_samples_leaf=2, random_state=42, n_jobs=1)),
             ])
-            gs_reg = GridSearchCV(gs_reg_pipe, reg_param_grid, cv=3, scoring='r2', n_jobs=-1)
+            gs_reg = GridSearchCV(gs_reg_pipe, reg_param_grid, cv=inner_cv, scoring='r2', n_jobs=-1)
             gs_reg.fit(X_tr_fold, y_tr_fit)
             grid_log_records.append({
                 'Target': t,
                 'Head': 'Regressor (Head A)',
                 'Outer_Fold': fold_idx,
+                'Inner_CV_Scheme': '3-Fold Random Shuffled (seed=42)',
+                'Search_Grid': str(reg_param_grid),
                 'Best_Params': str(gs_reg.best_params_),
                 'Inner_3Fold_Score': round(float(gs_reg.best_score_), 4),
             })
 
             gs_clf_pipe = Pipeline([
+                ('spatial_poly', ScorpanSpatialPolynomialTransformer(ALL_MODEL_FEATURES)),
                 ('imputer', SimpleImputer(strategy='median')),
                 ('scaler', StandardScaler()),
                 ('classifier', ExtraTreesClassifier(min_samples_leaf=2, max_features=0.65, random_state=42, n_jobs=1)),
             ])
-            gs_clf = GridSearchCV(gs_clf_pipe, clf_param_grid, cv=3, scoring='accuracy', n_jobs=-1)
+            gs_clf = GridSearchCV(gs_clf_pipe, clf_param_grid, cv=inner_cv, scoring='accuracy', n_jobs=-1)
             gs_clf.fit(X_tr_fold, y_tr_cat)
             grid_log_records.append({
                 'Target': t,
                 'Head': 'Classifier (Head B)',
                 'Outer_Fold': fold_idx,
+                'Inner_CV_Scheme': '3-Fold Random Shuffled (seed=42)',
+                'Search_Grid': str(clf_param_grid),
                 'Best_Params': str(gs_clf.best_params_),
                 'Inner_3Fold_Score': round(float(gs_clf.best_score_), 4),
             })
 
-        # Head 1: Continuous Regressor with unified production hyperparameters
+        # Head 1: Continuous Regressor with unified production hyperparameters + in-fold spatial centering
         et_cv = ExtraTreesRegressor(**UNIFIED_ET_REG_PARAMS)
-        # Strict zero-leakage protocol: Imputer and Scaler fitted on X_train only within each fold
         reg_pipe = Pipeline([
+            ('spatial_poly', ScorpanSpatialPolynomialTransformer(ALL_MODEL_FEATURES)),
             ('imputer', SimpleImputer(strategy='median')),
             ('scaler', StandardScaler()),
             ('regressor', et_cv)
         ])
-        y_pred = cross_val_predict(reg_pipe, X_raw, y_fit, cv=kf)
+        y_pred = cross_val_predict(reg_pipe, X_base_no_poly, y_fit, cv=kf)
 
         if use_log:
             y_pred = np.expm1(y_pred)
@@ -290,14 +339,15 @@ def main():
         beta_kge = np.mean(y_pred) / (np.mean(y_raw) + 1e-9)
         kge = float(1.0 - np.sqrt((r_val - 1.0) ** 2 + (alpha_kge - 1.0) ** 2 + (beta_kge - 1.0) ** 2))
 
-        # Head 2: Dedicated ICAR Fertility Classifier with unified balanced hyperparameters
+        # Head 2: Dedicated ICAR Fertility Classifier with unified balanced hyperparameters + in-fold spatial centering
         clf_cv = ExtraTreesClassifier(**UNIFIED_ET_CLF_PARAMS)
         clf_pipe = Pipeline([
+            ('spatial_poly', ScorpanSpatialPolynomialTransformer(ALL_MODEL_FEATURES)),
             ('imputer', SimpleImputer(strategy='median')),
             ('scaler', StandardScaler()),
             ('classifier', clf_cv)
         ])
-        cat_pred = cross_val_predict(clf_pipe, X_raw, y_cat, cv=kf)
+        cat_pred = cross_val_predict(clf_pipe, X_base_no_poly, y_cat, cv=kf)
         clf_acc = float(accuracy_score(y_cat, cat_pred) * 100)
         safe_tier_acc = float(np.mean(np.abs(y_cat - cat_pred) <= 1) * 100)
         within_15_tol = float(np.mean(np.abs(y_raw - y_pred) <= 0.15 * (np.max(y_raw) - np.min(y_raw))) * 100)
@@ -431,6 +481,11 @@ def main():
             "ExtraTreesRegressor": {k: v for k, v in UNIFIED_ET_REG_PARAMS.items() if k != 'n_jobs'},
             "ExtraTreesClassifier": {k: v for k, v in UNIFIED_ET_CLF_PARAMS.items() if k != 'n_jobs'},
         },
+        "spatial_centering_origin": {
+            "lat_mean": round(prod_lat_origin, 6),
+            "lon_mean": round(prod_lon_origin, 6),
+            "fitted_on": "Full N=909 Training Dataset (CV folds fit their own in-fold origin)"
+        },
         "advisory_engine": "ANGRAU_STCR_v2026",
         "feature_categories": CATEGORIZED_FEATURES,
         "feature_names_in_order": ALL_MODEL_FEATURES,
@@ -513,10 +568,13 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     if 'BSI_div_NDVI' not in res.columns and all(c in res.columns for c in ['BSI', 'NDVI']):
         res['BSI_div_NDVI'] = res['BSI'] / (np.abs(res['NDVI']) + 0.05)
 
-    # Spatial Trend Geomorphometry
+    # Spatial Trend Geomorphometry (using fitted training-set centroid from model_metadata.json)
     if 'Spatial_Lat2' not in res.columns and all(c in res.columns for c in ['Latitude', 'Longitude']):
-        lat_c = res['Latitude'] - 14.6642
-        lon_c = res['Longitude'] - 79.7775
+        origin = META.get("spatial_centering_origin", {})
+        lat0 = float(origin.get("lat_mean", np.nanmean(res['Latitude'].values)))
+        lon0 = float(origin.get("lon_mean", np.nanmean(res['Longitude'].values)))
+        lat_c = res['Latitude'] - lat0
+        lon_c = res['Longitude'] - lon0
         res['Spatial_Lat2'] = lat_c ** 2
         res['Spatial_Lon2'] = lon_c ** 2
         res['Spatial_Lat_Lon'] = lat_c * lon_c

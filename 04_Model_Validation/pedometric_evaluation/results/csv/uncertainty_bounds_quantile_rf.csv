@@ -1,5 +1,5 @@
-Target,Unit,Seasonal_Delta,Test_Samples,90%_Nominal_Target_%,90%_PICP_%,90%_Raw_PICP_%,90%_CQR_Calibrated_PICP_%,90%_MPIW,90%_NMPIW_%,95%_Nominal_Target_%,95%_PICP_%,95%_Raw_PICP_%,95%_CQR_Calibrated_PICP_%,95%_MPIW,95%_NMPIW_%
-N,kg/ha,17.075,731,90.0,94.94,69.49,94.94,295.218,56.24,95.0,95.35,75.92,95.35,307.596,58.6
-P,kg/ha,1.145,731,90.0,94.53,91.66,94.53,139.632,56.78,95.0,96.03,92.75,96.03,158.283,64.36
-K,kg/ha,110.945,731,90.0,93.16,54.04,93.16,696.266,113.25,95.0,98.36,59.1,98.36,783.739,127.48
-OC,%,-0.254,731,90.0,93.3,96.31,93.3,0.822,59.57,95.0,97.95,98.08,97.95,1.138,82.48
+Target,Unit,Base_Learner,CQR_Calibration_Source,Historical_OOF_Samples,Seasonal_Delta,Test_Samples,90%_Nominal_Target_%,90%_PICP_%,90%_Raw_PICP_%,90%_CQR_Calibrated_PICP_%,90%_MPIW,90%_NMPIW_%,95%_Nominal_Target_%,95%_PICP_%,95%_Raw_PICP_%,95%_CQR_Calibrated_PICP_%,95%_MPIW,95%_NMPIW_%,Advisory_Note
+N,kg/ha,"ExtraTreesRegressor (400 trees, depth=16)",Historical Cross-Cycle OOF (2023-25),1850,3.645,913,90.0,76.23,63.86,76.23,206.64,51.42,95.0,84.99,73.27,84.99,251.37,62.55,Standard uncertainty bounds
+P,kg/ha,"ExtraTreesRegressor (400 trees, depth=16)",Historical Cross-Cycle OOF (2023-25),1850,-5.41,913,90.0,99.67,98.69,99.67,188.838,76.79,95.0,99.67,99.56,99.67,210.851,85.74,Standard uncertainty bounds
+K,kg/ha,"ExtraTreesRegressor (400 trees, depth=16)",Historical Cross-Cycle OOF (2023-25),1850,112.702,913,90.0,63.31,44.91,63.31,476.498,68.45,95.0,73.82,51.48,73.82,557.358,80.07,Standard uncertainty bounds
+OC,%,"ExtraTreesRegressor (400 trees, depth=16)",Historical Cross-Cycle OOF (2023-25),1850,-0.188,913,90.0,96.93,94.96,96.93,0.984,71.29,95.0,98.25,96.93,98.25,1.131,81.96,Standard uncertainty bounds

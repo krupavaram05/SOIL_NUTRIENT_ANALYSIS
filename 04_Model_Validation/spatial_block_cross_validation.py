@@ -42,8 +42,10 @@ sys.path.append(str(BASE_DIR / "05_Production_Models"))
 
 from train_dual_head_models import (
     ALL_MODEL_FEATURES,
+    BASE_42_NO_POLY_FEATURES,
     UNIFIED_ET_REG_PARAMS,
     UNIFIED_ET_CLF_PARAMS,
+    ScorpanSpatialPolynomialTransformer,
     engineer_raw_features,
     get_icar_class,
 )
@@ -118,21 +120,29 @@ def compute_global_morans_i(residuals: np.ndarray, coords: np.ndarray, k_neighbo
 
 
 def evaluate_cv_split(X_df: pd.DataFrame, y_t: np.ndarray, y_classes: np.ndarray,
-                      cv_splitter, use_log: bool, groups=None):
-    """Runs zero-leakage Dual-Head ExtraTrees evaluation on any CV splitter."""
+                      cv_splitter, use_log: bool, groups=None, use_spatial_poly: bool = True):
+    """Runs zero-leakage Dual-Head ExtraTrees evaluation on any CV splitter with strict in-fold spatial centering."""
     y_pred_cont = np.zeros_like(y_t, dtype=float)
     y_pred_cls = np.zeros_like(y_classes, dtype=int)
     split_iter = cv_splitter.split(X_df, y_t, groups=groups) if groups is not None else cv_splitter.split(X_df, y_t)
 
     for tr_idx, te_idx in split_iter:
-        X_tr, X_te = X_df.iloc[tr_idx], X_df.iloc[te_idx]
+        X_tr_raw, X_te_raw = X_df.iloc[tr_idx], X_df.iloc[te_idx]
         y_tr = y_t[tr_idx]
         y_cls_tr = y_classes[tr_idx]
 
+        if use_spatial_poly:
+            sp = ScorpanSpatialPolynomialTransformer(ALL_MODEL_FEATURES)
+            X_tr_mat = sp.fit_transform(X_tr_raw)
+            X_te_mat = sp.transform(X_te_raw)
+        else:
+            X_tr_mat = X_tr_raw.values
+            X_te_mat = X_te_raw.values
+
         imp = SimpleImputer(strategy='median')
         scl = StandardScaler()
-        X_tr_s = scl.fit_transform(imp.fit_transform(X_tr))
-        X_te_s = scl.transform(imp.transform(X_te))
+        X_tr_s = scl.fit_transform(imp.fit_transform(X_tr_mat))
+        X_te_s = scl.transform(imp.transform(X_te_mat))
 
         y_tr_fit = np.log1p(y_tr) if use_log else y_tr
         reg = ExtraTreesRegressor(**UNIFIED_ET_REG_PARAMS)
@@ -178,9 +188,9 @@ def run_spatial_block_cv():
     df_raw = pd.read_csv(data_file)
     print(f"[+] Loaded {len(df_raw)} samples across SPSR Nellore District.")
 
-    df_proc = engineer_raw_features(df_raw)
-    X_45 = df_proc[ALL_MODEL_FEATURES].copy()
-    X_40 = df_proc[PHYSICAL_ONLY_FEATURES].copy()
+    df_proc = engineer_raw_features(df_raw, include_spatial_poly=False)
+    X_42_no_poly = df_proc[BASE_42_NO_POLY_FEATURES].copy()
+    X_40 = df_proc[[f for f in PHYSICAL_ONLY_FEATURES]].copy()
     targets = ['N', 'P', 'K', 'OC']
     units = {'N': 'kg/ha', 'P': 'kg/ha', 'K': 'kg/ha', 'OC': '%'}
     y = df_proc[targets].copy()
@@ -235,13 +245,13 @@ def run_spatial_block_cv():
         y_classes = get_icar_class(t, y_t)
         use_log = t in ['P', 'K']
 
-        # Full 45 features: Random vs Spatial Block CV
-        res_rand_45 = evaluate_cv_split(X_45, y_t, y_classes, cv_random, use_log)
-        res_spat_45 = evaluate_cv_split(X_45, y_t, y_classes, cv_spatial, use_log, groups=spatial_groups)
+        # Full 45 features (with strict in-fold spatial centering): Random vs Spatial Block CV
+        res_rand_45 = evaluate_cv_split(X_42_no_poly, y_t, y_classes, cv_random, use_log, use_spatial_poly=True)
+        res_spat_45 = evaluate_cv_split(X_42_no_poly, y_t, y_classes, cv_spatial, use_log, groups=spatial_groups, use_spatial_poly=True)
 
         # 40 Physical-Only features (WITHOUT 5 spatial-position features)
-        res_rand_40 = evaluate_cv_split(X_40, y_t, y_classes, cv_random, use_log)
-        res_spat_40 = evaluate_cv_split(X_40, y_t, y_classes, cv_spatial, use_log, groups=spatial_groups)
+        res_rand_40 = evaluate_cv_split(X_40, y_t, y_classes, cv_random, use_log, use_spatial_poly=False)
+        res_spat_40 = evaluate_cv_split(X_40, y_t, y_classes, cv_spatial, use_log, groups=spatial_groups, use_spatial_poly=False)
 
         comparison_records.append({
             'Target': t,
@@ -292,16 +302,20 @@ def run_spatial_block_cv():
                 **mi,
             })
 
-        # Paired t-tests across 5 Spatial CV fold RMSEs (ExtraTrees vs RF, Ridge, PLSR)
+        # Paired t-tests across 5 Spatial CV fold RMSEs (ExtraTrees vs RF, Ridge, PLSR) with strict in-fold spatial centering
         fold_rmses = {'ExtraTrees': [], 'Random Forest': [], 'Ridge': [], 'PLSR': []}
-        for tr_idx, te_idx in cv_spatial.split(X_45, y_t, groups=spatial_groups):
-            X_tr_raw, X_te_raw = X_45.iloc[tr_idx], X_45.iloc[te_idx]
+        for tr_idx, te_idx in cv_spatial.split(X_42_no_poly, y_t, groups=spatial_groups):
+            X_tr_raw, X_te_raw = X_42_no_poly.iloc[tr_idx], X_42_no_poly.iloc[te_idx]
             y_tr, y_te = y_t[tr_idx], y_t[te_idx]
+
+            sp = ScorpanSpatialPolynomialTransformer(ALL_MODEL_FEATURES)
+            X_tr_mat = sp.fit_transform(X_tr_raw)
+            X_te_mat = sp.transform(X_te_raw)
 
             imp = SimpleImputer(strategy='median')
             scl = StandardScaler()
-            X_tr_s = scl.fit_transform(imp.fit_transform(X_tr_raw))
-            X_te_s = scl.transform(imp.transform(X_te_raw))
+            X_tr_s = scl.fit_transform(imp.fit_transform(X_tr_mat))
+            X_te_s = scl.transform(imp.transform(X_te_mat))
             y_tr_fit = np.log1p(y_tr) if use_log else y_tr
 
             bench_models = {

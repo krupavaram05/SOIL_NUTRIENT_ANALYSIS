@@ -42,12 +42,23 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from scipy.stats import pearsonr
-from sklearn.ensemble import RandomForestRegressor
+from sklearn.ensemble import ExtraTreesRegressor
 from sklearn.linear_model import RidgeCV
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.preprocessing import StandardScaler
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error
+
+# Import unified model hyperparameters, spatial transformer, and train-only Tukey helper
+_THIS_DIR = Path(__file__).resolve().parent
+_STAGE4_DIR = _THIS_DIR.parent if _THIS_DIR.name == "pedometric_evaluation" else _THIS_DIR
+_BASE_DIR = _STAGE4_DIR.parent
+for _p in [str(_STAGE4_DIR), str(_BASE_DIR / "05_Production_Models")]:
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from multi_year_soil_pipeline import MultiYearSoilPipeline, compute_train_tukey_fence, apply_train_tukey_fence
+from train_dual_head_models import UNIFIED_ET_REG_PARAMS, ScorpanSpatialPolynomialTransformer
 
 # Academic styling
 plt.rcParams['font.sans-serif'] = 'Arial'
@@ -226,7 +237,8 @@ class PedometricMetrics:
         E = np.maximum(q_low_calib - y_calib, y_calib - q_high_calib)
         conf_level = np.ceil((1.0 - alpha) * (n_calib + 1)) / n_calib
         conf_level = min(1.0, float(conf_level))
-        cqr_offset = float(np.percentile(E, conf_level * 100.0))
+        # Clamp conformal offset >= 0 so CQR never shrinks intervals under quantile noise
+        cqr_offset = max(0.0, float(np.percentile(E, conf_level * 100.0)))
         cqr_lower = np.clip(q_low_test - cqr_offset, clip_min, None)
         cqr_upper = q_high_test + cqr_offset
         return cqr_lower, cqr_upper, cqr_offset
@@ -373,172 +385,191 @@ def run_full_pedometric_evaluation():
     # Target metadata
     targets = ['N', 'P', 'K', 'OC']
     units = {'N': 'kg/ha', 'P': 'kg/ha', 'K': 'kg/ha', 'OC': '%'}
-    models = ['Random Forest', 'Ridge', 'PLSR']
-
-    def clean_n_outliers_documented(df_obj: pd.DataFrame, col: str) -> pd.Series:
-        vals = df_obj[col].copy().astype(float)
-        q1, q3 = np.percentile(vals.dropna(), [25, 75])
-        iqr = q3 - q1
-        tukey_fence = round(float(q3 + 3.0 * iqr), 1)
-        domain_ceiling = 560.0
-        flag_threshold = max(tukey_fence, domain_ceiling)
-        outlier_mask = vals > flag_threshold
-        if outlier_mask.any():
-            print(f"[Outlier Audit] Column '{col}': Q1={q1:.1f}, Q3={q3:.1f}, IQR={iqr:.1f}, "
-                  f"Tukey extreme fence (Q3+3*IQR)={tukey_fence:.1f} kg/ha, ICAR High={domain_ceiling:.1f} kg/ha.")
-            for idx in df_obj.index[outlier_mask]:
-                fid = df_obj.loc[idx, 'Feature_ID'] if 'Feature_ID' in df_obj.columns else idx
-                vil = df_obj.loc[idx, 'Village'] if 'Village' in df_obj.columns else 'N/A'
-                print(f"[Outlier Audit] Corrupted outlier flagged & winsorized row {idx} (ID={fid}, Village={vil}): "
-                      f"{vals.loc[idx]:.1f} -> {tukey_fence:.1f} kg/ha")
-            vals = vals.clip(lower=0.0, upper=tukey_fence)
-        return vals
-
-    df_preds['N_Actual'] = clean_n_outliers_documented(df_preds, 'N_Actual')
+    models = ['ExtraTrees', 'Random Forest', 'Ridge', 'PLSR']
 
     # -------------------------------------------------------------------------
-    # PART 1: FEW-SHOT ANCHOR SHIFT (N=25) & POST-DELTA CQR (Tier 4 Uncertainty Bounds)
+    # PART 1: ZERO-LEAKAGE HISTORICAL OOF POST-DELTA CQR (Unified ExtraTrees)
     # -------------------------------------------------------------------------
     print("\n" + "-" * 85)
-    print("COMPUTING TIER 4: QUANTILE RF + POST-DELTA 80/20 CQR UNCERTAINTY BOUNDS (PICP & MPIW)")
+    print("COMPUTING TIER 4: UNIFIED EXTRATREES QUANTILES + HISTORICAL OOF POST-DELTA CQR")
     print("-" * 85)
 
     data_dir = base_dir / "02_Satellite_Covariates" / "3_years_sentinal2_images"
     train_years = ['2023-24', '2024-25']
     raw_dfs = {y: pd.read_csv(data_dir / f"nellore_sentinel2_scorpan_{y}.csv") for y in train_years}
     test_raw_df = pd.read_csv(data_dir / "nellore_sentinel2_scorpan_2025-26.csv")
-    test_raw_df['N'] = clean_n_outliers_documented(test_raw_df, 'N')
 
-    common_cols = set(raw_dfs['2023-24'].columns).intersection(raw_dfs['2024-25'].columns).intersection(test_raw_df.columns)
+    # Train-only Tukey extreme fence (Q3 + 3*IQR computed strictly from 2023-25 D_train)
+    train_n_raw = pd.concat([raw_dfs['2023-24']['N'], raw_dfs['2024-25']['N']], ignore_index=True)
+    train_n_fence = compute_train_tukey_fence(train_n_raw, target_name='N')
+    test_raw_df['N'] = apply_train_tukey_fence(test_raw_df, train_n_fence, col='N')
+    df_preds['N_Actual'] = apply_train_tukey_fence(df_preds, train_n_fence, col='N_Actual')
+
+    helper_pipe = MultiYearSoilPipeline()
+    eng_raw = {y: helper_pipe.engineer_domain_features(raw_dfs[y]) for y in train_years}
+    eng_test = helper_pipe.engineer_domain_features(test_raw_df)
+
+    common_cols = set(eng_raw['2023-24'].columns).intersection(eng_raw['2024-25'].columns).intersection(eng_test.columns)
     id_cols = ['Village', 'Feature_ID']
-    feat_cols = sorted([c for c in common_cols if c not in id_cols and c not in targets])
-
-    train_df = pd.concat([raw_dfs['2023-24'][feat_cols + targets], raw_dfs['2024-25'][feat_cols + targets]], ignore_index=True)
-    test_df = test_raw_df[feat_cols + targets].copy()
-
-    imputer = SimpleImputer(strategy='median')
-    X_train_imp = imputer.fit_transform(train_df[feat_cols])
-    X_test_imp = imputer.transform(test_df[feat_cols])
-
-    scaler = StandardScaler()
-    X_train_s = scaler.fit_transform(X_train_imp)
-    X_test_s = scaler.transform(X_test_imp)
-
+    base_feat_cols = sorted([c for c in common_cols if c not in id_cols and c not in targets and c not in ['Spatial_Lat2', 'Spatial_Lon2', 'Spatial_Lat_Lon']])
+    feat_cols = base_feat_cols + ['Spatial_Lat2', 'Spatial_Lon2', 'Spatial_Lat_Lon']
     p_feature_count = len(feat_cols)
-    print(f"[+] Quantile RF & Post-Delta CQR Engine initialized with p={p_feature_count} mutual SCORPAN covariates.")
 
-    # N=25 Few-Shot Seasonal Anchor split (seed=42) + 80/20 Post-Delta Conformal Calibration split
+    print(f"[+] Unified ExtraTrees Quantiles & Historical OOF CQR initialized with p={p_feature_count} mutual SCORPAN covariates.")
+
+    # N=25 Few-Shot Seasonal Anchor split on 2025-26 (seed=42); NO target-year calibration split!
     np.random.seed(42)
     anchor_idx = np.random.choice(df_preds.index, size=25, replace=False)
     eval_idx = np.array([i for i in df_preds.index if i not in anchor_idx])
     anchor_df = df_preds.loc[anchor_idx]
     eval_df = df_preds.loc[eval_idx]
+    print(f"[+] Few-Shot Anchors: N={len(anchor_idx)} | Zero-Leakage Historical OOF CQR Eval (2025-26): N={len(eval_idx)}")
 
-    np.random.seed(42)
-    perm_eval = np.random.permutation(len(eval_idx))
-    n_cqr_calib = int(0.20 * len(eval_idx))
-    cqr_cal_idx = eval_idx[perm_eval[:n_cqr_calib]]
-    cqr_test_idx = eval_idx[perm_eval[n_cqr_calib:]]
-    print(f"[+] Few-Shot Anchors: N={len(anchor_idx)} | Post-Delta CQR Holdout Calib: N={len(cqr_cal_idx)} (20%) | CQR Eval: N={len(cqr_test_idx)} (80%)")
+    def fit_predict_et_trees(tr_df: pd.DataFrame, te_df: pd.DataFrame, target_col: str):
+        """Fit spatial centering, imputer, scaler, and unified 400-tree ExtraTrees strictly on tr_df."""
+        poly = ScorpanSpatialPolynomialTransformer(feature_order=feat_cols)
+        X_tr_raw = poly.fit_transform(tr_df[base_feat_cols])
+        X_te_raw = poly.transform(te_df[base_feat_cols])
+
+        imp = SimpleImputer(strategy='median')
+        X_tr_imp = imp.fit_transform(X_tr_raw)
+        X_te_imp = imp.transform(X_te_raw)
+
+        scl = StandardScaler()
+        X_tr_s = scl.fit_transform(X_tr_imp)
+        X_te_s = scl.transform(X_te_imp)
+
+        use_log = target_col in ['P', 'K']
+        y_tr_vals = tr_df[target_col].values.astype(float)
+        y_fit = np.log1p(np.clip(y_tr_vals, 0, None)) if use_log else y_tr_vals
+
+        et = ExtraTreesRegressor(**UNIFIED_ET_REG_PARAMS)
+        et.fit(X_tr_s, y_fit)
+
+        te_tree_preds = np.array([tree.predict(X_te_s) for tree in et.estimators_])
+        if use_log:
+            te_tree_preds = np.clip(np.expm1(te_tree_preds), 0.0, None)
+        else:
+            te_tree_preds = np.clip(te_tree_preds, 0.0, None)
+        return te_tree_preds, et
+
+    train_full_df = pd.concat([eng_raw['2023-24'], eng_raw['2024-25']], ignore_index=True)
 
     qrf_bounds_full = {}
     post_delta_raw_bounds = {}
     cqr_bounds_post_delta = {}
     cqr_offsets = {}
+    hist_calib_counts = {}
     calibrated_preds = {}
     deltas = {}
 
     for t in targets:
-        y_tr = train_df[t].values
+        # 1. Historical cross-cycle out-of-fold CQR calibration (2023-24 <-> 2024-25)
+        y_hist_list = []
+        q05_hist_list, q95_hist_list = [], []
+        q025_hist_list, q975_hist_list = [], []
+
+        for cyc_tr, cyc_va in [('2023-24', '2024-25'), ('2024-25', '2023-24')]:
+            tr_c = eng_raw[cyc_tr]
+            va_c = eng_raw[cyc_va]
+            va_tree_preds, _ = fit_predict_et_trees(tr_c, va_c, t)
+            va_mean_pred = np.mean(va_tree_preds, axis=0)
+            y_va_c = va_c[t].values.astype(float)
+
+            rng_c = np.random.RandomState(42)
+            anch_c = rng_c.choice(len(va_c), size=25, replace=False)
+            eval_c = np.array([idx for idx in range(len(va_c)) if idx not in anch_c])
+            delta_c = float(np.mean(y_va_c[anch_c] - va_mean_pred[anch_c]))
+
+            q05_c = np.clip(np.percentile(va_tree_preds[:, eval_c], 5, axis=0) + delta_c, 0.0, None)
+            q95_c = np.clip(np.percentile(va_tree_preds[:, eval_c], 95, axis=0) + delta_c, 0.0, None)
+            q025_c = np.clip(np.percentile(va_tree_preds[:, eval_c], 2.5, axis=0) + delta_c, 0.0, None)
+            q975_c = np.clip(np.percentile(va_tree_preds[:, eval_c], 97.5, axis=0) + delta_c, 0.0, None)
+
+            y_hist_list.append(y_va_c[eval_c])
+            q05_hist_list.append(q05_c)
+            q95_hist_list.append(q95_c)
+            q025_hist_list.append(q025_c)
+            q975_hist_list.append(q975_c)
+
+        y_hist_oof = np.concatenate(y_hist_list)
+        q05_hist_oof = np.concatenate(q05_hist_list)
+        q95_hist_oof = np.concatenate(q95_hist_list)
+        q025_hist_oof = np.concatenate(q025_hist_list)
+        q975_hist_oof = np.concatenate(q975_hist_list)
+        hist_calib_counts[t] = len(y_hist_oof)
+
+        # 2. Fit unified 400-tree ExtraTrees on full 2023-25 D_train and evaluate on 2025-26 D_test
         y_te_full = df_preds[f"{t}_Actual"].values.copy()
-        use_log = t in ['P', 'K']
-        y_fit = np.log1p(y_tr) if use_log else y_tr
+        test_tree_preds, et_model = fit_predict_et_trees(train_full_df, eng_test, t)
 
-        # Fit QRF on 2023-2025 training data
-        rf = RandomForestRegressor(n_estimators=350, max_depth=12, random_state=42, n_jobs=-1)
-        rf.fit(X_train_s, y_fit)
-
-        test_tree_preds = np.array([tree.predict(X_test_s) for tree in rf.estimators_])
-        if use_log:
-            test_tree_preds = np.clip(np.expm1(test_tree_preds), 0, None)
-
-        # Seasonal bias offset Delta from N=25 anchors
+        # Seasonal bias offset Delta from N=25 anchors in 2025-26
         act_anch = anchor_df[f"{t}_Actual"].values
-        pred_anch = anchor_df[f"{t}_Pred_Random_Forest"].values
+        pred_anch = anchor_df[f"{t}_Pred_ExtraTrees"].values
         delta = float(np.mean(act_anch - pred_anch))
         deltas[t] = delta
-        calibrated_preds[t] = np.clip(eval_df[f"{t}_Pred_Random_Forest"].values + delta, 0, None)
+        calibrated_preds[t] = np.clip(eval_df[f"{t}_Pred_ExtraTrees"].values + delta, 0, None)
 
         # Raw unshifted quantiles on full 2025-26
         q05_te = np.percentile(test_tree_preds, 5, axis=0)
         q95_te = np.percentile(test_tree_preds, 95, axis=0)
         q025_te = np.percentile(test_tree_preds, 2.5, axis=0)
         q975_te = np.percentile(test_tree_preds, 97.5, axis=0)
-        qrf_bounds_full[t] = {'90%': (q05_te, q95_te), '95%': (q025_te, q975_te), 'rf_model': rf}
+        qrf_bounds_full[t] = {'90%': (q05_te, q95_te), '95%': (q025_te, q975_te), 'et_model': et_model}
 
-        # Apply seasonal Delta shift BEFORE conformal calibration to restore exchangeability
+        # Apply seasonal Delta shift BEFORE conformal adjustment
         q05_shifted = np.clip(q05_te + delta, 0, None)
         q95_shifted = np.clip(q95_te + delta, 0, None)
         q025_shifted = np.clip(q025_te + delta, 0, None)
         q975_shifted = np.clip(q975_te + delta, 0, None)
 
         post_delta_raw_bounds[t] = {
-            '90%': (q05_shifted[cqr_test_idx], q95_shifted[cqr_test_idx]),
-            '95%': (q025_shifted[cqr_test_idx], q975_shifted[cqr_test_idx]),
+            '90%': (q05_shifted[eval_idx], q95_shifted[eval_idx]),
+            '95%': (q025_shifted[eval_idx], q975_shifted[eval_idx]),
         }
 
-        # 80/20 Conformalized Quantile Regression on post-Delta target-season calibration residuals
+        # Zero-leakage CQR using historical OOF post-Delta residuals -> applied to ALL N=913 remaining 2025-26 points
         cqr_low_90, cqr_high_90, offset_90 = PedometricMetrics.conformalized_quantile_regression(
-            y_calib=y_te_full[cqr_cal_idx],
-            q_low_calib=q05_shifted[cqr_cal_idx],
-            q_high_calib=q95_shifted[cqr_cal_idx],
-            q_low_test=q05_shifted[cqr_test_idx],
-            q_high_test=q95_shifted[cqr_test_idx],
+            y_calib=y_hist_oof,
+            q_low_calib=q05_hist_oof,
+            q_high_calib=q95_hist_oof,
+            q_low_test=q05_shifted[eval_idx],
+            q_high_test=q95_shifted[eval_idx],
             nominal_level=90.0,
             clip_min=0.0
         )
         cqr_low_95, cqr_high_95, offset_95 = PedometricMetrics.conformalized_quantile_regression(
-            y_calib=y_te_full[cqr_cal_idx],
-            q_low_calib=q025_shifted[cqr_cal_idx],
-            q_high_calib=q975_shifted[cqr_cal_idx],
-            q_low_test=q025_shifted[cqr_test_idx],
-            q_high_test=q975_shifted[cqr_test_idx],
+            y_calib=y_hist_oof,
+            q_low_calib=q025_hist_oof,
+            q_high_calib=q975_hist_oof,
+            q_low_test=q025_shifted[eval_idx],
+            q_high_test=q975_shifted[eval_idx],
             nominal_level=95.0,
-            clip_min=0.0
-        )
-
-        # Also store full eval-set CQR intervals (with cqr_test_idx held-out evaluation metrics reported)
-        cqr_low_90_eval, cqr_high_90_eval, _ = PedometricMetrics.conformalized_quantile_regression(
-            y_calib=y_te_full[cqr_cal_idx],
-            q_low_calib=q05_shifted[cqr_cal_idx],
-            q_high_calib=q95_shifted[cqr_cal_idx],
-            q_low_test=q05_shifted[eval_idx],
-            q_high_test=q95_shifted[eval_idx],
-            nominal_level=90.0,
             clip_min=0.0
         )
 
         cqr_bounds_post_delta[t] = {
             '90%': (cqr_low_90, cqr_high_90),
             '95%': (cqr_low_95, cqr_high_95),
-            '90%_eval_all': (cqr_low_90_eval, cqr_high_90_eval),
+            '90%_eval_all': (cqr_low_90, cqr_high_90),
         }
         cqr_offsets[t] = {'90%': offset_90, '95%': offset_95}
 
-        y_cqr_eval = y_te_full[cqr_test_idx]
-        m90_raw = PedometricMetrics.picp_mpiw(y_cqr_eval, q05_shifted[cqr_test_idx], q95_shifted[cqr_test_idx])
+        y_cqr_eval = y_te_full[eval_idx]
+        m90_raw = PedometricMetrics.picp_mpiw(y_cqr_eval, q05_shifted[eval_idx], q95_shifted[eval_idx])
         m90_cqr = PedometricMetrics.picp_mpiw(y_cqr_eval, cqr_low_90, cqr_high_90)
-        m95_raw = PedometricMetrics.picp_mpiw(y_cqr_eval, q025_shifted[cqr_test_idx], q975_shifted[cqr_test_idx])
+        m95_raw = PedometricMetrics.picp_mpiw(y_cqr_eval, q025_shifted[eval_idx], q975_shifted[eval_idx])
         m95_cqr = PedometricMetrics.picp_mpiw(y_cqr_eval, cqr_low_95, cqr_high_95)
 
-        print(f" [+] Soil {t:<3} (Delta={delta:+6.2f}) | 90% PI: Post-Delta QRF={m90_raw['PICP_%']:5.2f}% -> CQR PICP={m90_cqr['PICP_%']:5.2f}% (Target >=90%) [Offset: {offset_90:+.2f}]")
-        print(f"                           | 95% PI: Post-Delta QRF={m95_raw['PICP_%']:5.2f}% -> CQR PICP={m95_cqr['PICP_%']:5.2f}% (Target >=95%) [Offset: {offset_95:+.2f}]")
+        adv_note = " [Advisory: Laboratory soil test recommended]" if (t == 'K' and m90_cqr['MPIW'] > 600.0) else ""
+        print(f" [+] Soil {t:<3} (Delta={delta:+6.2f}, Hist OOF N={len(y_hist_oof)}) | 90% PI: Post-Delta={m90_raw['PICP_%']:5.2f}% -> CQR PICP={m90_cqr['PICP_%']:5.2f}% (MPIW={m90_cqr['MPIW']:.1f}, q_conf={offset_90:+.2f}){adv_note}")
+        print(f"                                               | 95% PI: Post-Delta={m95_raw['PICP_%']:5.2f}% -> CQR PICP={m95_cqr['PICP_%']:5.2f}% (MPIW={m95_cqr['MPIW']:.1f}, q_conf={offset_95:+.2f})")
 
     # -------------------------------------------------------------------------
     # PART 2: FEW-SHOT SEASONAL CALIBRATION SUMMARY (N=25)
     # -------------------------------------------------------------------------
     print("\n" + "-" * 85)
-    print("FEW-SHOT CALIBRATED RANDOM FOREST DELTAS (N=25 ANCHORS)")
+    print("FEW-SHOT CALIBRATED EXTRATREES DELTAS (N=25 ANCHORS)")
     print("-" * 85)
     for t in targets:
         print(f" [+] Soil {t:<3}: Seasonal Delta = {deltas[t]:+7.2f} {units[t]}")
@@ -551,11 +582,14 @@ def run_full_pedometric_evaluation():
     for m in models:
         m_col = m.replace(' ', '_')
         for t in targets:
+            pred_col = f"{t}_Pred_{m_col}"
+            if pred_col not in df_preds.columns:
+                continue
             y_true = df_preds[f"{t}_Actual"].values
-            y_pred = df_preds[f"{t}_Pred_{m_col}"].values
+            y_pred = df_preds[pred_col].values
             
             l_b, u_b = None, None
-            if m == 'Random Forest':
+            if m == 'ExtraTrees':
                 l_b, u_b = qrf_bounds_full[t]['90%']
 
             rec = PedometricMetrics.evaluate_all(y_true, y_pred, p_features=p_feature_count,
@@ -578,8 +612,8 @@ def run_full_pedometric_evaluation():
         rec = PedometricMetrics.evaluate_all(y_true_eval, y_pred_cal, p_features=p_feature_count,
                                              lower_bounds=l_b_cal, upper_bounds=u_b_cal)
         rec.update({
-            'Evaluation_Scope': 'Calibrated Out-of-Time Test (N=25 anchors + Post-Delta CQR)',
-            'Model': 'Calibrated Random Forest',
+            'Evaluation_Scope': 'Calibrated Out-of-Time Test (N=25 anchors + Historical OOF CQR)',
+            'Model': 'Calibrated ExtraTrees',
             'Target': t,
             'Unit': units[t],
             'Sample_Count': len(y_true_eval),
@@ -612,15 +646,20 @@ def run_full_pedometric_evaluation():
     cqr_comparison_records = []
 
     for t in targets:
-        y_te_cqr = df_preds[f"{t}_Actual"].values[cqr_test_idx]
+        y_te_cqr = df_preds[f"{t}_Actual"].values[eval_idx]
         m90_raw = PedometricMetrics.picp_mpiw(y_te_cqr, post_delta_raw_bounds[t]['90%'][0], post_delta_raw_bounds[t]['90%'][1])
         m95_raw = PedometricMetrics.picp_mpiw(y_te_cqr, post_delta_raw_bounds[t]['95%'][0], post_delta_raw_bounds[t]['95%'][1])
         m90_cqr = PedometricMetrics.picp_mpiw(y_te_cqr, cqr_bounds_post_delta[t]['90%'][0], cqr_bounds_post_delta[t]['90%'][1])
         m95_cqr = PedometricMetrics.picp_mpiw(y_te_cqr, cqr_bounds_post_delta[t]['95%'][0], cqr_bounds_post_delta[t]['95%'][1])
 
+        adv_note = "Laboratory soil test recommended" if (t == 'K' and m90_cqr['MPIW'] > 600.0) else "Standard uncertainty bounds"
+
         uncertainty_records.append({
             'Target': t,
             'Unit': units[t],
+            'Base_Learner': 'ExtraTreesRegressor (400 trees, depth=16)',
+            'CQR_Calibration_Source': 'Historical Cross-Cycle OOF (2023-25)',
+            'Historical_OOF_Samples': hist_calib_counts[t],
             'Seasonal_Delta': round(deltas[t], 3),
             'Test_Samples': len(y_te_cqr),
             '90%_Nominal_Target_%': 90.0,
@@ -634,27 +673,31 @@ def run_full_pedometric_evaluation():
             '95%_Raw_PICP_%': m95_raw['PICP_%'],
             '95%_CQR_Calibrated_PICP_%': m95_cqr['PICP_%'],
             '95%_MPIW': m95_cqr['MPIW'],
-            '95%_NMPIW_%': m95_cqr['NMPIW_%']
+            '95%_NMPIW_%': m95_cqr['NMPIW_%'],
+            'Advisory_Note': adv_note
         })
 
         cqr_comparison_records.append({
             'Target': t,
             'Unit': units[t],
+            'Base_Learner': 'ExtraTreesRegressor (400 trees, depth=16)',
+            'CQR_Calibration_Source': 'Historical Cross-Cycle OOF (2023-25)',
             'Seasonal_Delta': round(deltas[t], 3),
-            'Calibration_Samples_20pct': len(cqr_cal_idx),
+            'Historical_OOF_Calib_Samples': hist_calib_counts[t],
             'Test_Samples': len(y_te_cqr),
             '90%_Nominal_%': 90.0,
-            '90%_Raw_QRF_PICP_%': m90_raw['PICP_%'],
-            '90%_Raw_QRF_MPIW': m90_raw['MPIW'],
+            '90%_Raw_ET_PICP_%': m90_raw['PICP_%'],
+            '90%_Raw_ET_MPIW': m90_raw['MPIW'],
             '90%_CQR_Offset': round(cqr_offsets[t]['90%'], 4),
             '90%_CQR_Calibrated_PICP_%': m90_cqr['PICP_%'],
             '90%_CQR_Calibrated_MPIW': m90_cqr['MPIW'],
             '95%_Nominal_%': 95.0,
-            '95%_Raw_QRF_PICP_%': m95_raw['PICP_%'],
-            '95%_Raw_QRF_MPIW': m95_raw['MPIW'],
+            '95%_Raw_ET_PICP_%': m95_raw['PICP_%'],
+            '95%_Raw_ET_MPIW': m95_raw['MPIW'],
             '95%_CQR_Offset': round(cqr_offsets[t]['95%'], 4),
             '95%_CQR_Calibrated_PICP_%': m95_cqr['PICP_%'],
-            '95%_CQR_Calibrated_MPIW': m95_cqr['MPIW']
+            '95%_CQR_Calibrated_MPIW': m95_cqr['MPIW'],
+            'Advisory_Note': adv_note
         })
 
     unc_df = pd.DataFrame(uncertainty_records)
@@ -681,7 +724,7 @@ def run_full_pedometric_evaluation():
     tier5_demo = []
     for t in ['OC', 'P']:
         y_true = df_preds[f"{t}_Actual"].values
-        y_pred = df_preds[f"{t}_Pred_Random_Forest"].values
+        y_pred = df_preds[f"{t}_Pred_ExtraTrees"].values
         q25 = np.percentile(y_true, 25)
         low_mask = y_true <= q25
         high_mask = y_true > q25
@@ -719,7 +762,7 @@ def run_full_pedometric_evaluation():
 
     # Subplot 1: Tier 1 (RMSE & MAE)
     ax1 = fig.add_subplot(gs[0, 0])
-    rf_eval = eval_df_out[eval_df_out['Model'] == 'Random Forest'].set_index('Target')
+    rf_eval = eval_df_out[eval_df_out['Model'] == 'ExtraTrees'].set_index('Target')
     x = np.arange(len(targets))
     w = 0.35
     rmse_norm = [rf_eval.loc[t, 'NRMSE_Range_%'] for t in targets]
@@ -751,7 +794,7 @@ def run_full_pedometric_evaluation():
     # Subplot 3: Tier 2 Lin's CCC vs. Pearson r
     ax3 = fig.add_subplot(gs[0, 2])
     ccc_vals = [rf_eval.loc[t, 'CCC'] for t in targets]
-    pr_vals = [pearsonr(df_preds[f"{t}_Actual"], df_preds[f"{t}_Pred_Random_Forest"])[0] for t in targets]
+    pr_vals = [pearsonr(df_preds[f"{t}_Actual"], df_preds[f"{t}_Pred_ExtraTrees"])[0] for t in targets]
     ax3.bar(x - w/2, ccc_vals, w, label="Lin's CCC (Concordance)", color='#756bb1', edgecolor='#333333', alpha=0.85)
     ax3.bar(x + w/2, pr_vals, w, label="Pearson's r (Linearity)", color='#bcbddc', edgecolor='#333333', alpha=0.85)
     ax3.set_xticks(x)
@@ -772,7 +815,7 @@ def run_full_pedometric_evaluation():
     ax4.set_xticks(x)
     ax4.set_xticklabels(targets, fontweight='bold')
     ax4.set_ylabel('Coverage Probability (%)', fontweight='bold')
-    ax4.set_title('Tier 4: Uncertainty Bounds (PICP)\nQuantile Random Forest Coverage', fontweight='bold', fontsize=11)
+    ax4.set_title('Tier 4: Uncertainty Bounds (PICP)\nExtraTrees Quantiles + Historical OOF CQR', fontweight='bold', fontsize=11)
     ax4.set_ylim(50, 105)
     ax4.legend(loc='lower right', frameon=True, fontsize=8)
     ax4.grid(axis='y', linestyle='--', alpha=0.5)
@@ -793,7 +836,7 @@ def run_full_pedometric_evaluation():
     # Subplot 6: Tier 5 Empirical Demonstration
     ax6 = fig.add_subplot(gs[1, 2])
     oc_actual = df_preds['OC_Actual'].values
-    oc_pred = df_preds['OC_Pred_Random_Forest'].values
+    oc_pred = df_preds['OC_Pred_ExtraTrees'].values
     sample_mape = np.abs((oc_actual - oc_pred) / np.maximum(oc_actual, 0.05)) * 100.0
     
     ax6.scatter(oc_actual, sample_mape, c=oc_actual, cmap='plasma_r',

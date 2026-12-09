@@ -1,5 +1,5 @@
 Target,Nutrient_Name,Unit,Model,Sample_Count,Feature_Count,R2_Variance_Explained,Pearson_r,Normalized_Accuracy_%,ICAR_Class_Accuracy_%,Safe_Tier_Agreement_%,Agronomic_Tolerance_%,RPIQ,RPD,Lins_CCC,RMSE,MAE,Bias_MBE
-N,Nitrogen,kg/ha,ExtraTrees (Dual-Head Production),909,45,0.5962,0.7731,88.25,96.7,100.0,80.53,2.51,1.575,0.7377,49.805,35.647,0.204
-P,Phosphorus,kg/ha,ExtraTrees (Dual-Head Production),909,45,0.2935,0.566,95.01,70.52,93.29,98.35,0.709,1.19,0.4541,27.091,10.866,-5.063
-K,Potassium,kg/ha,ExtraTrees (Dual-Head Production),909,45,0.6877,0.839,85.03,78.33,96.48,79.76,2.59,1.79,0.8123,94.913,56.258,-20.875
-OC,Organic Carbon,%,ExtraTrees (Dual-Head Production),909,45,0.2968,0.5478,93.58,86.8,96.81,96.48,1.202,1.193,0.4849,0.191,0.11,0.002
+N,Nitrogen,kg/ha,ExtraTrees (Dual-Head Production),909,45,0.5978,0.7742,88.27,96.59,100.0,80.97,2.515,1.578,0.7385,49.711,35.59,0.198
+P,Phosphorus,kg/ha,ExtraTrees (Dual-Head Production),909,45,0.2958,0.568,95.02,70.41,93.18,98.35,0.71,1.192,0.4568,27.047,10.832,-5.059
+K,Potassium,kg/ha,ExtraTrees (Dual-Head Production),909,45,0.6863,0.8382,85.0,78.66,96.59,79.54,2.584,1.787,0.8114,95.121,56.454,-20.911
+OC,Organic Carbon,%,ExtraTrees (Dual-Head Production),909,45,0.2936,0.5456,93.56,86.69,96.81,96.26,1.199,1.19,0.4846,0.192,0.11,0.002
